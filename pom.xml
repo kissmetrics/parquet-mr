@@ -551,6 +551,15 @@
               <exclude>org.apache.parquet.column.values.dictionary.DictionaryValuesWriter#dictionaryByteSize</exclude>
               <!-- In PARQUET-2158 the return type of PathGlobPattern was changed to be compatible with Hadoop 3 -->
               <exclude>org.apache.parquet.thrift.projection.deprecated.PathGlobPattern</exclude>
+              <!-- KM fork: PageWriter gains writeCompressedPage/writeCompressedPageV2, the sink
+                methods that let an encoded page be copied between files without a decode/re-encode
+                round trip (used by ParquetFileTransformer). Adding a method to an interface is a
+                real incompatibility for third-party PageWriter implementors, of which this fork
+                has none: both implementations (ColumnChunkPageWriteStore, MemPageWriter) live in
+                this repo. Declared here rather than skipping japicmp so the rest of the API
+                surface stays checked. -->
+              <exclude>org.apache.parquet.column.page.PageWriter#writeCompressedPage(org.apache.parquet.bytes.BytesInput,int,int,int,org.apache.parquet.column.statistics.Statistics,org.apache.parquet.column.Encoding,org.apache.parquet.column.Encoding,org.apache.parquet.column.Encoding)</exclude>
+              <exclude>org.apache.parquet.column.page.PageWriter#writeCompressedPageV2(int,int,int,org.apache.parquet.bytes.BytesInput,org.apache.parquet.bytes.BytesInput,org.apache.parquet.column.Encoding,org.apache.parquet.bytes.BytesInput,int,org.apache.parquet.column.statistics.Statistics)</exclude>
             </excludes>
           </parameter>
         </configuration>

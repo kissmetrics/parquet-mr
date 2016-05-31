@@ -30,6 +30,34 @@ import org.apache.parquet.column.statistics.Statistics;
 public interface PageWriter {
 
   /**
+   * Writes a single <em>already compressed</em> page, bypassing this writer's compressor.
+   * <p>
+   * This is the sink that {@link #writePage(BytesInput, int, int, Statistics, Encoding, Encoding, Encoding)}
+   * delegates to after compressing. It exists so that a page read out of one file can be written
+   * into another without a decode/re-encode round trip (see
+   * {@link org.apache.parquet.column.page.CopyPageVisitor}).
+   * <p>
+   * <b>KM extension</b> (not present in Apache Parquet).
+   *
+   * @param compressedBytes compressed bytes for the page, already encoded with the target codec
+   * @param uncompressedSize size of the page when uncompressed
+   * @param valueCount number of values in the page
+   * @param rowCount the number of rows in that page, or a negative value if unknown. A negative
+   *                 rowCount disables column/offset index construction for the whole column chunk,
+   *                 mirroring the behaviour of the deprecated
+   *                 {@link #writePage(BytesInput, int, Statistics, Encoding, Encoding, Encoding)}.
+   * @param statistics statistics for the page
+   * @param rlEncoding repetition level encoding
+   * @param dlEncoding definition level encoding
+   * @param valuesEncoding values encoding
+   * @throws IOException if there is an exception while writing page data
+   */
+  void writeCompressedPage(
+      BytesInput compressedBytes, int uncompressedSize, int valueCount, int rowCount,
+      Statistics<?> statistics, Encoding rlEncoding, Encoding dlEncoding,
+      Encoding valuesEncoding) throws IOException;
+
+  /**
    * writes a single page
    * @param bytesInput the bytes for the page
    * @param valueCount the number of values in that page
@@ -56,6 +84,31 @@ public interface PageWriter {
    * @throws IOException
    */
   void writePage(BytesInput bytesInput, int valueCount, int rowCount, Statistics<?> statistics, Encoding rlEncoding, Encoding dlEncoding, Encoding valuesEncoding) throws IOException;
+
+  /**
+   * Writes a single <em>already compressed</em> page in the new format, bypassing this writer's
+   * compressor. Counterpart of
+   * {@link #writeCompressedPage(BytesInput, int, int, int, Statistics, Encoding, Encoding, Encoding)}
+   * for V2 pages.
+   * <p>
+   * <b>KM extension</b> (not present in Apache Parquet).
+   *
+   * @param rowCount the number of rows in this page
+   * @param nullCount the number of null values (out of valueCount)
+   * @param valueCount the number of values in that page (there could be multiple values per row for repeated fields)
+   * @param repetitionLevels the repetition levels encoded in RLE without any size header
+   * @param definitionLevels the definition levels encoded in RLE without any size header
+   * @param dataEncoding the encoding for the data
+   * @param compressedData compressed data for the page, already encoded with the target codec
+   * @param uncompressedSize size of the page when uncompressed
+   * @param statistics optional stats for this page
+   * @throws IOException if there is an exception while writing page data
+   */
+  void writeCompressedPageV2(
+      int rowCount, int nullCount, int valueCount,
+      BytesInput repetitionLevels, BytesInput definitionLevels,
+      Encoding dataEncoding, BytesInput compressedData,
+      int uncompressedSize, Statistics<?> statistics) throws IOException;
 
   /**
    * writes a single page in the new format

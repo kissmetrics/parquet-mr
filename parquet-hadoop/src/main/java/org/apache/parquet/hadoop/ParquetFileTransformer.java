@@ -27,6 +27,7 @@ import org.apache.parquet.column.page.CopyPageVisitor;
 import org.apache.parquet.column.page.DataPage;
 import org.apache.parquet.column.page.DictionaryPage;
 import org.apache.parquet.column.page.PageWriter;
+import org.apache.parquet.hadoop.CodecFactory.BytesCompressor;
 import org.apache.parquet.hadoop.ColumnChunkPageReadStore.ColumnChunkPageReader;
 import org.apache.parquet.hadoop.ParquetFileReader.Chunk;
 import org.apache.parquet.hadoop.ParquetFileReader.ChunkPageSet;
@@ -45,6 +46,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -57,7 +59,8 @@ public class ParquetFileTransformer implements Closeable {
   private final Map<ColumnDescriptor, ? extends ColumnTransformer> transformers;
   private final int pageSize;
   private final CompressionCodecName codecName;
-  private ParquetProperties parquetProperties;
+  private final ParquetProperties parquetProperties;
+  private final Map<ColumnPath, ColumnDescriptor> transformerPaths;
   private final CodecFactory codecFactory;
   private final NopGroupConverter recordConverter = new NopGroupConverter();
 
@@ -78,6 +81,11 @@ public class ParquetFileTransformer implements Closeable {
         .withDictionaryEncoding(enableDictionary)
         .withWriterVersion(writerVersion)
         .build();
+
+    transformerPaths = new HashMap<ColumnPath, ColumnDescriptor>(transformers.size());
+    for (final ColumnDescriptor column : transformers.keySet())
+      transformerPaths.put(ColumnPath.get(column.getPath()), column);
+
     this.codecFactory = new CodecFactory(conf, pageSize);
   }
 
@@ -100,8 +108,7 @@ public class ParquetFileTransformer implements Closeable {
     final FileMetaData metaData = footer.getFileMetaData();
     final MessageType schema = metaData.getSchema();
 
-    final CodecFactory.BytesCompressor compressor =
-        codecFactory.getCompressor(codecName);
+    final BytesCompressor compressor = codecFactory.getCompressor(codecName);
 
     final ParquetFileReader fileReader =
         new ParquetFileReader(conf, metaData, inputFile, blocks,
@@ -124,12 +131,36 @@ public class ParquetFileTransformer implements Closeable {
     }
   }
 
-  private void writeBlock(String createdBy,
-                          MessageType schema,
-                          CodecFactory.BytesCompressor compressor,
+  private void writeBlock(String createdBy, MessageType schema, BytesCompressor compressor,
                           ParquetFileReader fileReader,
                           ParquetFileWriter fileWriter,
                           BlockMetaData block) throws IOException {
+    if (shouldTransform(block))
+      transformBlock(createdBy, schema, compressor, fileReader, fileWriter, block);
+    else
+      // Nothing in this block needs transforming: hand the encoded row group straight to the
+      // writer, which copies its bytes without even reading page headers.
+      fileReader.appendCurrentBlock(fileWriter);
+  }
+
+  private boolean shouldTransform(BlockMetaData block) {
+    for (final ColumnChunkMetaData columnChunkMetaData : block.getColumns()) {
+      final ColumnDescriptor column =
+          transformerPaths.get(columnChunkMetaData.getPath());
+
+      final ColumnTransformer transformer = transformers.get(column);
+      if (transformer != null
+          && transformer.shouldTransform(columnChunkMetaData.getStatistics()))
+        return true;
+    }
+
+    return false;
+  }
+
+  private void transformBlock(String createdBy, MessageType schema, BytesCompressor compressor,
+                              ParquetFileReader fileReader,
+                              ParquetFileWriter fileWriter, BlockMetaData block)
+      throws IOException {
     fileWriter.startBlock(block.getRowCount());
 
     // 1.13: ColumnChunkPageWriteStore needs an allocator (for the column-index builders) and a
@@ -141,10 +172,11 @@ public class ParquetFileTransformer implements Closeable {
             parquetProperties.getPageWriteChecksumEnabled());
 
     final List<Chunk> chunks = fileReader.readChunks(block);
-    for (Chunk chunk : chunks) {
+    for (final Chunk chunk : chunks) {
       final ColumnDescriptor column = chunk.getColumnDescriptor();
       final ColumnTransformer transformer = transformers.get(column);
-      if (transformer != null)
+      if (transformer != null
+          && transformer.shouldTransform(chunk.getStatistics()))
         transformChunk(createdBy, schema, block, pageWriteStore, chunk, column,
             transformer);
       else {
@@ -221,10 +253,12 @@ public class ParquetFileTransformer implements Closeable {
 
     final DictionaryPage dictionaryPage = chunkPageSet.getDictionaryPage();
     if (dictionaryPage != null)
-      pageWriter.writeDictionaryPage(dictionaryPage);
+      // Note: writeCompressedDictionaryPage, not writeDictionaryPage -- readRawPages returns the
+      // dictionary still compressed, and writeDictionaryPage would compress it a second time.
+      pageWriter.writeCompressedDictionaryPage(dictionaryPage);
 
     int pageIndex = 0;
-    for (DataPage dataPage : chunkPageSet.getDataPages()) {
+    for (final DataPage dataPage : chunkPageSet.getDataPages()) {
       final CopyPageVisitor visitor =
           new CopyPageVisitor(pageWriter, chunkPageSet.getRowCount(pageIndex));
       try {

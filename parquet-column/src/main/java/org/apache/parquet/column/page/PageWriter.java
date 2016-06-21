@@ -147,6 +147,22 @@ public interface PageWriter {
   void writeDictionaryPage(DictionaryPage dictionaryPage) throws IOException;
 
   /**
+   * Writes an <em>already compressed</em> dictionary page, bypassing this writer's compressor.
+   * <p>
+   * {@link #writeDictionaryPage} compresses what it is given. A dictionary page read back out of
+   * an existing file is already compressed, so routing it through that method would compress it a
+   * second time and record the compressed length as the uncompressed length — producing a chunk
+   * that fails to decode. Page-copy callers must use this method instead.
+   * <p>
+   * <b>KM extension</b> (not present in Apache Parquet).
+   *
+   * @param compressedDictionaryPage the dictionary page, holding compressed bytes and the true
+   *                                 uncompressed size
+   * @throws IOException if there was an exception while writing
+   */
+  void writeCompressedDictionaryPage(DictionaryPage compressedDictionaryPage) throws IOException;
+
+  /**
    * @param prefix a prefix header to add at every line
    * @return a string presenting a summary of how memory is used
    */

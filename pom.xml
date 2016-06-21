@@ -560,6 +560,7 @@
                 surface stays checked. -->
               <exclude>org.apache.parquet.column.page.PageWriter#writeCompressedPage(org.apache.parquet.bytes.BytesInput,int,int,int,org.apache.parquet.column.statistics.Statistics,org.apache.parquet.column.Encoding,org.apache.parquet.column.Encoding,org.apache.parquet.column.Encoding)</exclude>
               <exclude>org.apache.parquet.column.page.PageWriter#writeCompressedPageV2(int,int,int,org.apache.parquet.bytes.BytesInput,org.apache.parquet.bytes.BytesInput,org.apache.parquet.column.Encoding,org.apache.parquet.bytes.BytesInput,int,org.apache.parquet.column.statistics.Statistics)</exclude>
+              <exclude>org.apache.parquet.column.page.PageWriter#writeCompressedDictionaryPage(org.apache.parquet.column.page.DictionaryPage)</exclude>
             </excludes>
           </parameter>
         </configuration>

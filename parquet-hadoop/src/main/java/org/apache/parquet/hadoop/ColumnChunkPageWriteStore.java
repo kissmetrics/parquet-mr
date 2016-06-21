@@ -416,8 +416,29 @@ public class ColumnChunkPageWriteStore implements PageWriteStore, BloomFilterWri
             rowGroupOrdinal, columnOrdinal, -1);
         compressedBytes = BytesInput.from(pageBlockEncryptor.encrypt(compressedBytes.toByteArray(), dictonaryPageAAD));
       }
-      this.dictionaryPage = new DictionaryPage(BytesInput.copy(compressedBytes), uncompressedSize, 
+      this.dictionaryPage = new DictionaryPage(BytesInput.copy(compressedBytes), uncompressedSize,
           dictionaryPage.getDictionarySize(), dictionaryPage.getEncoding());
+    }
+
+    /**
+     * KM extension: the shared sink for dictionary pages. See
+     * {@link PageWriter#writeCompressedDictionaryPage(DictionaryPage)}.
+     */
+    @Override
+    public void writeCompressedDictionaryPage(DictionaryPage compressedDictionaryPage) throws IOException {
+      if (this.dictionaryPage != null) {
+        throw new ParquetEncodingException("Only one dictionary page is allowed");
+      }
+      BytesInput compressedBytes = compressedDictionaryPage.getBytes();
+      if (null != pageBlockEncryptor) {
+        byte[] dictionaryPageAAD = AesCipher.createModuleAAD(fileAAD, ModuleType.DictionaryPage,
+            rowGroupOrdinal, columnOrdinal, -1);
+        compressedBytes = BytesInput.from(pageBlockEncryptor.encrypt(compressedBytes.toByteArray(), dictionaryPageAAD));
+      }
+      this.dictionaryPage = new DictionaryPage(BytesInput.copy(compressedBytes),
+          compressedDictionaryPage.getUncompressedSize(),
+          compressedDictionaryPage.getDictionarySize(),
+          compressedDictionaryPage.getEncoding());
     }
 
     @Override

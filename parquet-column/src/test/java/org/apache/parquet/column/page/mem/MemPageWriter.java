@@ -130,6 +130,12 @@ public class MemPageWriter implements PageWriter {
   }
 
   @Override
+  public void writeCompressedDictionaryPage(DictionaryPage compressedDictionaryPage) throws IOException {
+    // This writer never compresses, so a "compressed" dictionary page is stored as-is.
+    writeDictionaryPage(compressedDictionaryPage);
+  }
+
+  @Override
   public void writeDictionaryPage(DictionaryPage dictionaryPage) throws IOException {
     if (this.dictionaryPage != null) {
       throw new ParquetEncodingException("Only one dictionary page per block");

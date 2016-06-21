@@ -20,11 +20,25 @@ package org.apache.parquet.hadoop;
 
 import org.apache.parquet.column.ColumnReader;
 import org.apache.parquet.column.ColumnWriter;
+import org.apache.parquet.column.statistics.Statistics;
+import org.apache.parquet.hadoop.metadata.ColumnChunkMetaData;
 
 /**
  * Transformer of column values
  */
 public interface ColumnTransformer {
+
+  /**
+   * Checks whether a column chunk needs transforming at all, given the chunk's statistics.
+   * <p>
+   * When this returns false the chunk's encoded pages are copied verbatim, with no decode or
+   * re-encode. It must therefore be conservative: returning false for a chunk that does contain
+   * values needing transformation silently leaves them untransformed in the output.
+   *
+   * @param statistics Statistics of the column chunk to transform
+   * @return Whether to transform the column chunk
+   */
+  boolean shouldTransform(Statistics statistics);
 
   /**
    * Reads exactly one record's worth of values from {@code reader} and writes the transformed

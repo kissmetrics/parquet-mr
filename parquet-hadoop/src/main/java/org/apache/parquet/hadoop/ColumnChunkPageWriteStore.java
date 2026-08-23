@@ -158,7 +158,6 @@ public class ColumnChunkPageWriteStore implements PageWriteStore, BloomFilterWri
                           Encoding rlEncoding,
                           Encoding dlEncoding,
                           Encoding valuesEncoding) throws IOException {
-      pageOrdinal++;
       long uncompressedSize = bytes.size();
       if (uncompressedSize > Integer.MAX_VALUE || uncompressedSize < 0) {
         throw new ParquetEncodingException(
@@ -166,6 +165,32 @@ public class ColumnChunkPageWriteStore implements PageWriteStore, BloomFilterWri
                 uncompressedSize);
       }
       BytesInput compressedBytes = compressor.compress(bytes);
+      writeCompressedPage(compressedBytes, (int) uncompressedSize, valueCount, rowCount,
+          statistics, rlEncoding, dlEncoding, valuesEncoding);
+    }
+
+    /**
+     * KM extension: the shared sink for V1 pages. {@link #writePage} compresses and delegates
+     * here; {@code CopyPageVisitor} calls it directly with bytes that are already compressed,
+     * which is what makes the page-copy fast path decode-free.
+     * <p>
+     * Everything 1.13 does per page other than compression — page ordinal bookkeeping, page
+     * encryption, CRC, header emission, running statistics, and the column/offset index builders —
+     * lives here, so a copied page is indistinguishable from a written one in the output file.
+     */
+    @Override
+    public void writeCompressedPage(BytesInput compressedBytes, int uncompressedSize,
+                                    int valueCount, int rowCount, Statistics<?> statistics,
+                                    Encoding rlEncoding, Encoding dlEncoding,
+                                    Encoding valuesEncoding) throws IOException {
+      if (rowCount < 0) {
+        // Without a row count we cannot populate an offset index, and a column index without a
+        // matching offset index is invalid. Degrade the whole chunk to no-op builders -- exactly
+        // what upstream's deprecated writePage overload does in the same situation.
+        columnIndexBuilder = ColumnIndexBuilder.getNoOpBuilder();
+        offsetIndexBuilder = OffsetIndexBuilder.getNoOpBuilder();
+      }
+      pageOrdinal++;
       if (null != pageBlockEncryptor) {
         AesCipher.quickUpdatePageAAD(dataPageAAD, pageOrdinal);
         compressedBytes = BytesInput.from(pageBlockEncryptor.encrypt(compressedBytes.toByteArray(), dataPageAAD));
@@ -184,7 +209,7 @@ public class ColumnChunkPageWriteStore implements PageWriteStore, BloomFilterWri
         crc.reset();
         crc.update(compressedBytes.toByteArray());
         parquetMetadataConverter.writeDataPageV1Header(
-          (int)uncompressedSize,
+          uncompressedSize,
           (int)compressedSize,
           valueCount,
           rlEncoding,
@@ -196,7 +221,7 @@ public class ColumnChunkPageWriteStore implements PageWriteStore, BloomFilterWri
           dataPageHeaderAAD);
       } else {
         parquetMetadataConverter.writeDataPageV1Header(
-          (int)uncompressedSize,
+          uncompressedSize,
           (int)compressedSize,
           valueCount,
           rlEncoding,
@@ -229,25 +254,22 @@ public class ColumnChunkPageWriteStore implements PageWriteStore, BloomFilterWri
       dataEncodings.add(valuesEncoding);
     }
 
+    /**
+     * KM extension: the shared sink for V2 pages. See
+     * {@link #writeCompressedPage(BytesInput, int, int, int, Statistics, Encoding, Encoding, Encoding)}.
+     */
     @Override
-    public void writePageV2(
-        int rowCount, int nullCount, int valueCount,
-        BytesInput repetitionLevels, BytesInput definitionLevels,
-        Encoding dataEncoding, BytesInput data,
-        Statistics<?> statistics) throws IOException {
+    public void writeCompressedPageV2(int rowCount, int nullCount, int valueCount,
+                                      BytesInput repetitionLevels, BytesInput definitionLevels,
+                                      Encoding dataEncoding, BytesInput compressedData,
+                                      int uncompressedSize, Statistics<?> statistics) throws IOException {
       pageOrdinal++;
-      
-      int rlByteLength = toIntWithCheck(repetitionLevels.size());
-      int dlByteLength = toIntWithCheck(definitionLevels.size());
-      int uncompressedSize = toIntWithCheck(
-          data.size() + repetitionLevels.size() + definitionLevels.size()
-      );
-      // TODO: decide if we compress
-      BytesInput compressedData = compressor.compress(data);
       if (null != pageBlockEncryptor) {
         AesCipher.quickUpdatePageAAD(dataPageAAD, pageOrdinal);
         compressedData = BytesInput.from(pageBlockEncryptor.encrypt(compressedData.toByteArray(), dataPageAAD));
       }
+      int rlByteLength = toIntWithCheck(repetitionLevels.size());
+      int dlByteLength = toIntWithCheck(definitionLevels.size());
       int compressedSize = toIntWithCheck(
           compressedData.size() + repetitionLevels.size() + definitionLevels.size()
       );
@@ -289,6 +311,22 @@ public class ColumnChunkPageWriteStore implements PageWriteStore, BloomFilterWri
               compressedData)
       );
       dataEncodings.add(dataEncoding);
+    }
+
+    @Override
+    public void writePageV2(
+        int rowCount, int nullCount, int valueCount,
+        BytesInput repetitionLevels, BytesInput definitionLevels,
+        Encoding dataEncoding, BytesInput data,
+        Statistics<?> statistics) throws IOException {
+      int uncompressedSize = toIntWithCheck(
+          data.size() + repetitionLevels.size() + definitionLevels.size()
+      );
+      // TODO: decide if we compress
+      BytesInput compressedData = compressor.compress(data);
+      writeCompressedPageV2(rowCount, nullCount, valueCount, repetitionLevels,
+          definitionLevels, dataEncoding, compressedData, uncompressedSize,
+          statistics);
     }
 
     private int toIntWithCheck(long size) {
@@ -378,8 +416,29 @@ public class ColumnChunkPageWriteStore implements PageWriteStore, BloomFilterWri
             rowGroupOrdinal, columnOrdinal, -1);
         compressedBytes = BytesInput.from(pageBlockEncryptor.encrypt(compressedBytes.toByteArray(), dictonaryPageAAD));
       }
-      this.dictionaryPage = new DictionaryPage(BytesInput.copy(compressedBytes), uncompressedSize, 
+      this.dictionaryPage = new DictionaryPage(BytesInput.copy(compressedBytes), uncompressedSize,
           dictionaryPage.getDictionarySize(), dictionaryPage.getEncoding());
+    }
+
+    /**
+     * KM extension: the shared sink for dictionary pages. See
+     * {@link PageWriter#writeCompressedDictionaryPage(DictionaryPage)}.
+     */
+    @Override
+    public void writeCompressedDictionaryPage(DictionaryPage compressedDictionaryPage) throws IOException {
+      if (this.dictionaryPage != null) {
+        throw new ParquetEncodingException("Only one dictionary page is allowed");
+      }
+      BytesInput compressedBytes = compressedDictionaryPage.getBytes();
+      if (null != pageBlockEncryptor) {
+        byte[] dictionaryPageAAD = AesCipher.createModuleAAD(fileAAD, ModuleType.DictionaryPage,
+            rowGroupOrdinal, columnOrdinal, -1);
+        compressedBytes = BytesInput.from(pageBlockEncryptor.encrypt(compressedBytes.toByteArray(), dictionaryPageAAD));
+      }
+      this.dictionaryPage = new DictionaryPage(BytesInput.copy(compressedBytes),
+          compressedDictionaryPage.getUncompressedSize(),
+          compressedDictionaryPage.getDictionarySize(),
+          compressedDictionaryPage.getEncoding());
     }
 
     @Override

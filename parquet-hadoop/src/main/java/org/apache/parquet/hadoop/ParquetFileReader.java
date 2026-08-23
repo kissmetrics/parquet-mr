@@ -72,6 +72,7 @@ import org.apache.parquet.column.page.DataPageV2;
 import org.apache.parquet.column.page.DictionaryPage;
 import org.apache.parquet.column.page.DictionaryPageReadStore;
 import org.apache.parquet.column.page.PageReadStore;
+import org.apache.parquet.column.statistics.Statistics;
 import org.apache.parquet.column.values.bloomfilter.BlockSplitBloomFilter;
 import org.apache.parquet.column.values.bloomfilter.BloomFilter;
 import org.apache.parquet.compression.CompressionCodecFactory.BytesInputDecompressor;
@@ -919,6 +920,59 @@ public class ParquetFileReader implements Closeable {
   }
 
   /**
+   * KM extension: reads the raw {@link Chunk}s of a block without assembling a
+   * {@link ColumnChunkPageReadStore}. Used by {@link ParquetFileTransformer}, which needs the
+   * chunks themselves so it can decide per column whether to decode-and-transform or to copy
+   * encoded pages straight through.
+   *
+   * @param block the block whose chunks to read
+   * @return the chunks of {@code block} that match the requested schema, in file order
+   * @throws IOException if an error occurs while reading
+   */
+  List<Chunk> readChunks(BlockMetaData block) throws IOException {
+    if (block.getRowCount() == 0) {
+      throw new ParquetEmptyBlockException("Illegal row group of 0 rows");
+    }
+    // prepare the list of consecutive parts to read them in one scan
+    List<ConsecutivePartList> allParts = new ArrayList<ConsecutivePartList>();
+    ConsecutivePartList currentParts = null;
+    for (ColumnChunkMetaData mc : block.getColumns()) {
+      ColumnPath pathKey = mc.getPath();
+      ColumnDescriptor columnDescriptor = paths.get(pathKey);
+      if (columnDescriptor != null) {
+        BenchmarkCounter.incrementTotalBytes(mc.getTotalSize());
+        long startingPos = mc.getStartingPos();
+        // first part or not consecutive => new list
+        if (currentParts == null || currentParts.endPos() != startingPos) {
+          currentParts = new ConsecutivePartList(startingPos);
+          allParts.add(currentParts);
+        }
+        currentParts.addChunk(new ChunkDescriptor(columnDescriptor, mc, startingPos, mc.getTotalSize()));
+      }
+    }
+    // actually read all the chunks
+    ChunkListBuilder builder = new ChunkListBuilder(block.getRowCount());
+    for (ConsecutivePartList consecutiveChunks : allParts) {
+      consecutiveChunks.readAll(f, builder);
+    }
+    return builder.build();
+  }
+
+  /**
+   * KM extension: the block at the current file position, or {@code null} if exhausted.
+   */
+  BlockMetaData getCurrentBlock() {
+    return (currentBlock >= blocks.size()) ? null : blocks.get(currentBlock);
+  }
+
+  /**
+   * KM extension: advances past the block at the current file position.
+   */
+  void advanceBlock() {
+    advanceToNextBlock();
+  }
+
+  /**
    * Reads all the columns requested from the row group at the specified block.
    *
    * @param blockIndex the index of the requested block
@@ -927,6 +981,13 @@ public class ParquetFileReader implements Closeable {
    */
   public PageReadStore readRowGroup(int blockIndex) throws IOException {
     return internalReadRowGroup(blockIndex);
+  }
+
+  public void appendCurrentBlock(ParquetFileWriter writer) throws IOException {
+    if (currentBlock < blocks.size()) {
+      final BlockMetaData block = blocks.get(currentBlock);
+      writer.appendRowGroup(f, block, true);
+    }
   }
 
   /**
@@ -1500,7 +1561,8 @@ public class ParquetFileReader implements Closeable {
   /**
    * The data for a column chunk
    */
-  private class Chunk {
+  // KM: package-private (upstream: private) so ParquetFileTransformer can hold onto chunks.
+  class Chunk {
 
     protected final ChunkDescriptor descriptor;
     protected final ByteBufferInputStream stream;
@@ -1517,6 +1579,14 @@ public class ParquetFileReader implements Closeable {
       this.stream = ByteBufferInputStream.wrap(buffers);
       this.offsetIndex = offsetIndex;
       this.rowCount = rowCount;
+    }
+
+    ColumnDescriptor getColumnDescriptor() {
+      return descriptor.col;
+    }
+
+    Statistics getStatistics() {
+      return descriptor.metadata.getStatistics();
     }
 
     protected PageHeader readPageHeader() throws IOException {
@@ -1549,6 +1619,27 @@ public class ParquetFileReader implements Closeable {
 
     public ColumnChunkPageReader readAllPages(BlockCipher.Decryptor headerBlockDecryptor, BlockCipher.Decryptor pageBlockDecryptor,
         byte[] aadPrefix, int rowGroupOrdinal, int columnOrdinal) throws IOException {
+      ChunkPageSet pageSet = readRawPages(headerBlockDecryptor, aadPrefix, rowGroupOrdinal, columnOrdinal);
+      BytesInputDecompressor decompressor = options.getCodecFactory().getDecompressor(descriptor.metadata.getCodec());
+      return new ColumnChunkPageReader(decompressor, pageSet.getDataPages(), pageSet.getDictionaryPage(), offsetIndex,
+        rowCount, pageBlockDecryptor, aadPrefix, rowGroupOrdinal, columnOrdinal);
+    }
+
+    /**
+     * KM extension: reads the pages of this chunk <em>without</em> attaching a decompressor, so
+     * the encoded bytes can be handed straight to another writer. This is the read half of the
+     * decode-free page-copy path; {@link #readAllPages} is the same read followed by the usual
+     * {@link ColumnChunkPageReader} wrapping.
+     *
+     * @return the dictionary page (may be null) and data pages of this chunk, still compressed
+     * @throws IOException if an error occurs while reading
+     */
+    ChunkPageSet readRawPages() throws IOException {
+      return readRawPages(null, null, -1, -1);
+    }
+
+    ChunkPageSet readRawPages(BlockCipher.Decryptor headerBlockDecryptor, byte[] aadPrefix,
+        int rowGroupOrdinal, int columnOrdinal) throws IOException {
       List<DataPage> pagesInChunk = new ArrayList<>();
       DictionaryPage dictionaryPage = null;
       PrimitiveType type = getFileMetaData().getSchema()
@@ -1661,9 +1752,7 @@ public class ParquetFileReader implements Closeable {
             " but got " + valuesCountReadSoFar + " values instead over " + pagesInChunk.size()
             + " pages ending at file offset " + (descriptor.fileOffset + stream.position()));
       }
-      BytesInputDecompressor decompressor = options.getCodecFactory().getDecompressor(descriptor.metadata.getCodec());
-      return new ColumnChunkPageReader(decompressor, pagesInChunk, dictionaryPage, offsetIndex,
-        rowCount, pageBlockDecryptor, aadPrefix, rowGroupOrdinal, columnOrdinal);
+      return new ChunkPageSet(dictionaryPage, pagesInChunk, offsetIndex, rowCount);
     }
 
     private boolean hasMorePages(long valuesCountReadSoFar, int dataPageCountReadSoFar) {
@@ -1751,6 +1840,52 @@ public class ParquetFileReader implements Closeable {
 
   }
 
+  /**
+   * KM extension: the still-compressed pages of one column chunk, plus the offset index that
+   * describes their row boundaries (null if the source file predates column indexes).
+   */
+  static class ChunkPageSet {
+
+    private final DictionaryPage dictionaryPage;
+    private final List<DataPage> dataPages;
+    private final OffsetIndex offsetIndex;
+    private final long rowCount;
+
+    private ChunkPageSet(DictionaryPage dictionaryPage, List<DataPage> dataPages,
+                         OffsetIndex offsetIndex, long rowCount) {
+      this.dictionaryPage = dictionaryPage;
+      this.dataPages = dataPages;
+      this.offsetIndex = offsetIndex;
+      this.rowCount = rowCount;
+    }
+
+    public DictionaryPage getDictionaryPage() {
+      return dictionaryPage;
+    }
+
+    public List<DataPage> getDataPages() {
+      return dataPages;
+    }
+
+    /**
+     * The number of rows covered by the data page at {@code pageIndex}, or {@code -1} when the
+     * source file carries no offset index and the row count therefore cannot be recovered.
+     * <p>
+     * A {@code -1} here is not an error: it means the copied chunk cannot carry a column/offset
+     * index in the output file, exactly as if it had been written through Parquet's deprecated
+     * {@code writePage} overload. It is returned rather than guessed, because guessing (e.g.
+     * assuming rowCount == valueCount) is wrong for repeated fields and would silently produce an
+     * index that lies about which rows a page holds.
+     */
+    public int getRowCount(int pageIndex) {
+      if (offsetIndex == null) {
+        return -1;
+      }
+      long first = offsetIndex.getFirstRowIndex(pageIndex);
+      long last = offsetIndex.getLastRowIndex(pageIndex, rowCount);
+      return Math.toIntExact(last - first + 1);
+    }
+  }
 
   /**
    * Information needed to read a column chunk or a part of it.

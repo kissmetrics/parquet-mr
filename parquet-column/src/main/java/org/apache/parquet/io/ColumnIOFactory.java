@@ -29,9 +29,6 @@ import org.apache.parquet.schema.TypeVisitor;
 
 /**
  * Factory constructing the ColumnIO structure from the schema
- *
- * @author Julien Le Dem
- *
  */
 public class ColumnIOFactory {
 
@@ -39,7 +36,7 @@ public class ColumnIOFactory {
 
     private MessageColumnIO columnIO;
     private GroupColumnIO current;
-    private List<PrimitiveColumnIO> leaves = new ArrayList<PrimitiveColumnIO>();
+    private List<PrimitiveColumnIO> leaves = new ArrayList<>();
     private final boolean validating;
     private final MessageType requestedSchema;
     private final String createdBy;

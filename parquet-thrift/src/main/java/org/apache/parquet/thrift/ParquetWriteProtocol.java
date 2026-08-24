@@ -1,4 +1,4 @@
-/* 
+/*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
  * distributed with this work for additional information
@@ -6,9 +6,9 @@
  * to you under the Apache License, Version 2.0 (the
  * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
- * 
+ *
  *   http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -18,10 +18,10 @@
  */
 package org.apache.parquet.thrift;
 
-import static org.apache.parquet.Log.DEBUG;
 
 import java.nio.ByteBuffer;
 
+import org.apache.hadoop.conf.Configuration;
 import org.apache.thrift.TException;
 import org.apache.thrift.protocol.TField;
 import org.apache.thrift.protocol.TList;
@@ -32,7 +32,6 @@ import org.apache.thrift.protocol.TSet;
 import org.apache.thrift.protocol.TStruct;
 import org.apache.thrift.protocol.TType;
 
-import org.apache.parquet.Log;
 import org.apache.parquet.io.ColumnIO;
 import org.apache.parquet.io.GroupColumnIO;
 import org.apache.parquet.io.MessageColumnIO;
@@ -48,8 +47,15 @@ import org.apache.parquet.thrift.struct.ThriftType.ListType;
 import org.apache.parquet.thrift.struct.ThriftType.MapType;
 import org.apache.parquet.thrift.struct.ThriftType.SetType;
 import org.apache.parquet.thrift.struct.ThriftType.StructType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class ParquetWriteProtocol extends ParquetProtocol {
+
+  public static final String WRITE_THREE_LEVEL_LISTS = "parquet.thrift.write-three-level-lists";
+  public static final boolean WRITE_THREE_LEVEL_LISTS_DEFAULT = false;
+
+  private boolean writeThreeLevelList = WRITE_THREE_LEVEL_LISTS_DEFAULT;
 
   interface Events {
 
@@ -98,48 +104,16 @@ public class ParquetWriteProtocol extends ParquetProtocol {
 
   }
 
-  class ListWriteProtocol extends FieldBaseWriteProtocol {
+  abstract class ListWriteProtocol extends FieldBaseWriteProtocol {
+    protected int size;
 
-    private ColumnIO listContent;
-    private TProtocol contentProtocol;
-    private int size;
-
-    public ListWriteProtocol(GroupColumnIO columnIO, ThriftField values, Events returnClause) {
+    public ListWriteProtocol(Events returnClause) {
       super(returnClause);
-      this.listContent = columnIO.getChild(0);
-      this.contentProtocol = getProtocol(values, listContent, new Events() {
-        int consumedRecords = 0;
-        @Override
-        public void start() {
-        }
-
-        @Override
-        public void end() {
-          ++ consumedRecords;
-          if (consumedRecords == size) {
-            currentProtocol = ListWriteProtocol.this;
-            consumedRecords = 0;
-          }
-        }
-      });
     }
 
-    private void startListWrapper() {
-      start();
-      recordConsumer.startGroup();
-      if (size > 0) {
-        recordConsumer.startField(listContent.getType().getName(), 0);
-        currentProtocol = contentProtocol;
-      }
-    }
+    abstract protected void startListWrapper();
 
-    private void endListWrapper() {
-      if (size > 0) {
-        recordConsumer.endField(listContent.getType().getName(), 0);
-      }
-      recordConsumer.endGroup();
-      end();
-    }
+    abstract protected void endListWrapper();
 
     @Override
     public void writeListBegin(TList list) throws TException {
@@ -163,6 +137,103 @@ public class ParquetWriteProtocol extends ParquetProtocol {
       endListWrapper();
     }
 
+  }
+
+  class TwoLevelListWriteProtocol extends ListWriteProtocol {
+    private ColumnIO listContent;
+    private TProtocol contentProtocol;
+
+    public TwoLevelListWriteProtocol(GroupColumnIO columnIO, ThriftField values, Events returnClause) {
+      super(returnClause);
+      this.listContent = columnIO.getChild(0);
+      this.contentProtocol = getProtocol(values, listContent, new Events() {
+        int consumedRecords = 0;
+        @Override
+        public void start() {
+        }
+
+        @Override
+        public void end() {
+          ++ consumedRecords;
+          if (consumedRecords == size) {
+            currentProtocol = TwoLevelListWriteProtocol.this;
+            consumedRecords = 0;
+          }
+        }
+      });
+    }
+
+    @Override
+    protected void startListWrapper() {
+      start();
+      recordConsumer.startGroup();
+      if (size > 0) {
+        recordConsumer.startField(listContent.getType().getName(), 0);
+        currentProtocol = contentProtocol;
+      }
+    }
+
+    @Override
+    protected void endListWrapper() {
+      if (size > 0) {
+        recordConsumer.endField(listContent.getType().getName(), 0);
+      }
+      recordConsumer.endGroup();
+      end();
+    }
+  }
+
+  class ThreeLevelListWriteProtocol extends ListWriteProtocol {
+    private GroupColumnIO listContent;
+    private ColumnIO elementContent;
+    private TProtocol contentProtocol;
+
+    public ThreeLevelListWriteProtocol(GroupColumnIO columnIO, ThriftField values,
+                                    Events returnClause) {
+      super(returnClause);
+      this.listContent = (GroupColumnIO) columnIO.getChild(0);
+      this.elementContent = listContent.getChild(0);
+      this.contentProtocol = getProtocol(values, elementContent, new Events() {
+        int consumedRecords = 0;
+        @Override
+        public void start() {
+          recordConsumer.startGroup();
+          recordConsumer.startField("element", 0);
+        }
+
+        @Override
+        public void end() {
+          recordConsumer.endField("element", 0);
+          recordConsumer.endGroup();
+          ++ consumedRecords;
+          if (consumedRecords == size) {
+            currentProtocol = ThreeLevelListWriteProtocol.this;
+            consumedRecords = 0;
+          } else {
+            currentProtocol = contentProtocol;
+          }
+        }
+      });
+    }
+
+    @Override
+    protected void startListWrapper() {
+      start();
+      recordConsumer.startGroup();
+      if (size > 0) {
+        recordConsumer.startField("list", 0);
+        currentProtocol = contentProtocol;
+      }
+    }
+
+    @Override
+    protected void endListWrapper() {
+      if (size > 0) {
+        recordConsumer.endField("list", 0);
+      }
+      recordConsumer.endGroup();
+      end();
+    }
   }
 
   class MapWriteProtocol extends FieldBaseWriteProtocol {
@@ -409,7 +480,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
 
   }
 
-  private static final Log LOG = Log.getLog(ParquetWriteProtocol.class);
+  private static final Logger LOG = LoggerFactory.getLogger(ParquetWriteProtocol.class);
 
 
   private final RecordConsumer recordConsumer;
@@ -427,6 +498,16 @@ public class ParquetWriteProtocol extends ParquetProtocol {
     return "<TMap keyType:" + map.keyType + " valueType:" + map.valueType + " size:" + map.size + ">";
   }
 
+  public ParquetWriteProtocol(
+      Configuration configuration, RecordConsumer recordConsumer, MessageColumnIO schema, StructType thriftType) {
+    this.recordConsumer = recordConsumer;
+    if (configuration != null) {
+      this.writeThreeLevelList = configuration.getBoolean(
+          WRITE_THREE_LEVEL_LISTS, WRITE_THREE_LEVEL_LISTS_DEFAULT);
+    }
+    this.currentProtocol = new MessageWriteProtocol(schema, thriftType);
+  }
+
   public ParquetWriteProtocol(RecordConsumer recordConsumer, MessageColumnIO schema, StructType thriftType) {
     this.currentProtocol = new MessageWriteProtocol(schema, thriftType);
     this.recordConsumer = recordConsumer;
@@ -438,7 +519,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeMessageBegin(TMessage message) throws TException {
-    if (DEBUG) LOG.debug("writeMessageBegin("+message+")");
+    LOG.debug("writeMessageBegin({})", message);
     currentProtocol.writeMessageBegin(message);
   }
 
@@ -448,7 +529,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeMessageEnd() throws TException {
-    if (DEBUG) LOG.debug("writeMessageEnd()");
+    LOG.debug("writeMessageEnd()");
     currentProtocol.writeMessageEnd();
   }
 
@@ -458,7 +539,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeStructBegin(TStruct struct) throws TException {
-    if (DEBUG) LOG.debug("writeStructBegin("+toString(struct)+")");
+    if (LOG.isDebugEnabled()) LOG.debug("writeStructBegin("+toString(struct)+")");
     currentProtocol.writeStructBegin(struct);
   }
 
@@ -468,7 +549,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeStructEnd() throws TException {
-    if (DEBUG) LOG.debug("writeStructEnd()");
+    LOG.debug("writeStructEnd()");
     currentProtocol.writeStructEnd();
   }
 
@@ -478,7 +559,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeFieldBegin(TField field) throws TException {
-    if (DEBUG) LOG.debug("writeFieldBegin("+field+")");
+    LOG.debug("writeFieldBegin({})", field);
     currentProtocol.writeFieldBegin(field);
   }
 
@@ -488,7 +569,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeFieldEnd() throws TException {
-    if (DEBUG) LOG.debug("writeFieldEnd()");
+    LOG.debug("writeFieldEnd()");
     currentProtocol.writeFieldEnd();
   }
 
@@ -498,7 +579,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeFieldStop() throws TException {
-    if (DEBUG) LOG.debug("writeFieldStop()");
+    LOG.debug("writeFieldStop()");
     currentProtocol.writeFieldStop();
   }
 
@@ -508,7 +589,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeMapBegin(TMap map) throws TException {
-    if (DEBUG) LOG.debug("writeMapBegin("+toString(map)+")");
+    if (LOG.isDebugEnabled()) LOG.debug("writeMapBegin("+toString(map)+")");
     currentProtocol.writeMapBegin(map);
   }
 
@@ -518,7 +599,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeMapEnd() throws TException {
-    if (DEBUG) LOG.debug("writeMapEnd()");
+    LOG.debug("writeMapEnd()");
     currentProtocol.writeMapEnd();
   }
 
@@ -528,7 +609,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeListBegin(TList list) throws TException {
-    if (DEBUG) LOG.debug("writeListBegin("+toString(list)+")");
+    if (LOG.isDebugEnabled()) LOG.debug("writeListBegin("+toString(list)+")");
     currentProtocol.writeListBegin(list);
   }
 
@@ -539,7 +620,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeListEnd() throws TException {
-    if (DEBUG) LOG.debug("writeListEnd()");
+    LOG.debug("writeListEnd()");
     currentProtocol.writeListEnd();
   }
 
@@ -550,7 +631,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeSetBegin(TSet set) throws TException {
-    if (DEBUG) LOG.debug("writeSetBegin("+set+")");
+    LOG.debug("writeSetBegin({})", set);
     currentProtocol.writeSetBegin(set);
   }
 
@@ -560,7 +641,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeSetEnd() throws TException {
-    if (DEBUG) LOG.debug("writeSetEnd()");
+    LOG.debug("writeSetEnd()");
     currentProtocol.writeSetEnd();
   }
 
@@ -570,7 +651,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeBool(boolean b) throws TException {
-    if (DEBUG) LOG.debug("writeBool("+b+")");
+    LOG.debug("writeBool({})", b);
     currentProtocol.writeBool(b);
   }
 
@@ -580,7 +661,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeByte(byte b) throws TException {
-    if (DEBUG) LOG.debug("writeByte("+b+")");
+    LOG.debug("writeByte({})", b);
     currentProtocol.writeByte(b);
   }
 
@@ -590,7 +671,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeI16(short i16) throws TException {
-    if (DEBUG) LOG.debug("writeI16("+i16+")");
+    LOG.debug("writeI16({})", i16);
     currentProtocol.writeI16(i16);
   }
 
@@ -600,7 +681,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeI32(int i32) throws TException {
-    if (DEBUG) LOG.debug("writeI32("+i32+")");
+    LOG.debug("writeI32({})", i32);
     currentProtocol.writeI32(i32);
   }
 
@@ -610,7 +691,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeI64(long i64) throws TException {
-    if (DEBUG) LOG.debug("writeI64("+i64+")");
+    LOG.debug("writeI64({})", i64);
     currentProtocol.writeI64(i64);
   }
 
@@ -620,7 +701,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeDouble(double dub) throws TException {
-    if (DEBUG) LOG.debug("writeDouble("+dub+")");
+    LOG.debug("writeDouble({})", dub);
     currentProtocol.writeDouble(dub);
   }
 
@@ -630,7 +711,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeString(String str) throws TException {
-    if (DEBUG) LOG.debug("writeString("+str+")");
+    LOG.debug("writeString({})", str);
     currentProtocol.writeString(str);
   }
 
@@ -640,7 +721,7 @@ public class ParquetWriteProtocol extends ParquetProtocol {
    */
   @Override
   public void writeBinary(ByteBuffer buf) throws TException {
-    if (DEBUG) LOG.debug("writeBinary("+buf+")");
+    LOG.debug("writeBinary({})", buf);
     currentProtocol.writeBinary(buf);
   }
 
@@ -677,15 +758,21 @@ public class ParquetWriteProtocol extends ParquetProtocol {
       p = new MapWriteProtocol((GroupColumnIO)columnIO, (MapType)type, returnClause);
       break;
     case SET:
-      p = new ListWriteProtocol((GroupColumnIO)columnIO, ((SetType)type).getValues(), returnClause);
+      p = getListWriteProtocol((GroupColumnIO) columnIO, ((SetType) type).getValues(), returnClause);
       break;
     case LIST:
-      p = new ListWriteProtocol((GroupColumnIO)columnIO, ((ListType)type).getValues(), returnClause);
+      p = getListWriteProtocol((GroupColumnIO) columnIO, ((ListType) type).getValues(), returnClause);
       break;
     case ENUM:
       p = new EnumWriteProtocol((PrimitiveColumnIO)columnIO, (EnumType)type, returnClause);
       break;
     }
     return p;
+  }
+
+  private TProtocol getListWriteProtocol(GroupColumnIO columnIO, ThriftField values, Events returnClause) {
+    return writeThreeLevelList ?
+      new ThreeLevelListWriteProtocol(columnIO, values, returnClause):
+      new TwoLevelListWriteProtocol(columnIO, values, returnClause);
   }
 }

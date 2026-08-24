@@ -21,14 +21,15 @@ package org.apache.parquet.thrift.projection;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.apache.parquet.Log;
 import org.apache.parquet.Strings;
 import org.apache.parquet.glob.WildcardPath;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Stricter Implementation of {@link FieldProjectionFilter}.
  *
- * See {@link parquet.thrift.projection.deprecated.DeprecatedFieldProjectionFilter} for the previous
+ * See {@link org.apache.parquet.thrift.projection.deprecated.DeprecatedFieldProjectionFilter} for the previous
  * syntax that allows for more powerful glob patterns, but has less error reporting and less strict requirements.
  *
  * This filter requires that every *possible* expansion of glob expressions (like '{x,y,z}') must match at least one
@@ -38,7 +39,7 @@ import org.apache.parquet.glob.WildcardPath;
  * throw when {@link #assertNoUnmatchedPatterns()} is called.
  */
 public class StrictFieldProjectionFilter implements FieldProjectionFilter {
-  private static final Log LOG = Log.getLog(FieldProjectionFilter.class);
+  private static final Logger LOG = LoggerFactory.getLogger(FieldProjectionFilter.class);
   private static final String GLOB_SEPARATOR = ";";
 
   // use a list instead of a Set, so we can detect overlapping patterns and
@@ -69,7 +70,10 @@ public class StrictFieldProjectionFilter implements FieldProjectionFilter {
    * columnsToKeepGlobs should be a list of Strings in the format expected by
    * {@link Strings#expandGlobToWildCardPaths(String, char)}, separated by ';'
    * Should only be used for parsing values out of the hadoop config -- for APIs
-   * and programmatic access, use {@link StrictFieldProjectionFilter(List)}.
+   * and programmatic access, use {@link #StrictFieldProjectionFilter(List)}.
+   *
+   * @param columnsToKeepGlobs glob pattern for columns to keep
+   * @return a field projection filter
    */
   public static StrictFieldProjectionFilter fromSemicolonDelimitedString(String columnsToKeepGlobs) {
     return new StrictFieldProjectionFilter(parseSemicolonDelimitedString(columnsToKeepGlobs));
@@ -78,6 +82,7 @@ public class StrictFieldProjectionFilter implements FieldProjectionFilter {
   /**
    * Construct a StrictFieldProjectionFilter from a list of Strings in the format expected by
    * {@link Strings#expandGlobToWildCardPaths(String, char)}
+   * @param columnsToKeepGlobs glob patterns for columns to keep
    */
   public StrictFieldProjectionFilter(List<String> columnsToKeepGlobs) {
     this.columnsToKeep = new ArrayList<WildcardPathStatus>();

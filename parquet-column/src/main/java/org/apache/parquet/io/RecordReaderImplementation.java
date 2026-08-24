@@ -26,7 +26,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.parquet.Log;
 import org.apache.parquet.column.ColumnReader;
 import org.apache.parquet.column.impl.ColumnReadStoreImpl;
 import org.apache.parquet.io.api.Converter;
@@ -36,16 +35,17 @@ import org.apache.parquet.io.api.RecordConsumer;
 import org.apache.parquet.io.api.RecordMaterializer;
 import org.apache.parquet.schema.MessageType;
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 
 /**
  * used to read reassembled records
- * @author Julien Le Dem
  *
  * @param <T> the type of the materialized record
  */
 class RecordReaderImplementation<T> extends RecordReader<T> {
-  private static final Log LOG = Log.getLog(RecordReaderImplementation.class);
+  private static final Logger LOG = LoggerFactory.getLogger(RecordReaderImplementation.class);
 
   public static class Case {
 
@@ -107,7 +107,7 @@ class RecordReaderImplementation<T> extends RecordReader<T> {
         return equals((Case)obj);
       }
       return false;
-    };
+    }
 
     // see comment for hashCode above
 //    public boolean equals(Case other) {
@@ -127,7 +127,8 @@ class RecordReaderImplementation<T> extends RecordReader<T> {
 //    }
 
     public boolean equals(Case other) {
-      return startLevel == other.startLevel
+      return other != null
+          && startLevel == other.startLevel
           && depth == other.depth
           && nextLevel == other.nextLevel
           && nextState == other.nextState
@@ -248,7 +249,7 @@ class RecordReaderImplementation<T> extends RecordReader<T> {
   public RecordReaderImplementation(MessageColumnIO root, RecordMaterializer<T> recordMaterializer, boolean validating, ColumnReadStoreImpl columnStore) {
     this.recordMaterializer = recordMaterializer;
     this.recordRootConverter = recordMaterializer.getRootConverter(); // TODO: validator(wrap(recordMaterializer), validating, root.getType());
-    PrimitiveColumnIO[] leaves = root.getLeaves().toArray(new PrimitiveColumnIO[root.getLeaves().size()]);
+    PrimitiveColumnIO[] leaves = root.getLeaves().toArray(new PrimitiveColumnIO[0]);
     columnReaders = new ColumnReader[leaves.length];
     int[][] nextColumnIdxForRepLevel = new int[leaves.length][];
     int[][] levelToClose = new int[leaves.length][];
@@ -333,8 +334,8 @@ class RecordReaderImplementation<T> extends RecordReader<T> {
     }
     for (int i = 0; i < states.length; i++) {
       State state = states[i];
-      final Map<Case, Case> definedCases = new HashMap<Case, Case>();
-      final Map<Case, Case> undefinedCases = new HashMap<Case, Case>();
+      final Map<Case, Case> definedCases = new HashMap<>();
+      final Map<Case, Case> undefinedCases = new HashMap<>();
       Case[][][] caseLookup = new Case[state.fieldPath.length][][];
       for (int currentLevel = 0; currentLevel < state.fieldPath.length; ++ currentLevel) {
         caseLookup[currentLevel] = new Case[state.maxDefinitionLevel+1][];
@@ -357,8 +358,8 @@ class RecordReaderImplementation<T> extends RecordReader<T> {
         }
       }
       state.caseLookup = caseLookup;
-      state.definedCases = new ArrayList<Case>(definedCases.values());
-      state.undefinedCases = new ArrayList<Case>(undefinedCases.values());
+      state.definedCases = new ArrayList<>(definedCases.values());
+      state.undefinedCases = new ArrayList<>(undefinedCases.values());
       Comparator<Case> caseComparator = new Comparator<Case>() {
         @Override
         public int compare(Case o1, Case o2) {
@@ -376,7 +377,7 @@ class RecordReaderImplementation<T> extends RecordReader<T> {
   }
 
   private RecordConsumer wrap(RecordConsumer recordConsumer) {
-    if (Log.DEBUG) {
+    if (LOG.isDebugEnabled()) {
       return new RecordConsumerLoggingWrapper(recordConsumer);
     }
     return recordConsumer;

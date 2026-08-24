@@ -20,8 +20,8 @@ package org.apache.parquet.thrift.projection.deprecated;
 
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
 
-import org.apache.parquet.Preconditions;
 import org.apache.parquet.thrift.projection.FieldsPath;
 import org.apache.parquet.thrift.projection.FieldProjectionFilter;
 import org.apache.parquet.thrift.projection.ThriftProjectionException;
@@ -29,7 +29,6 @@ import org.apache.parquet.thrift.projection.ThriftProjectionException;
 /**
  * Filter thrift attributes using glob syntax.
  * This is used for parsing values assigned to ThriftReadSupport.THRIFT_COLUMN_FILTER_KEY
- * @author Tianshuo Deng
  */
 @Deprecated
 public class DeprecatedFieldProjectionFilter implements FieldProjectionFilter {
@@ -60,7 +59,7 @@ public class DeprecatedFieldProjectionFilter implements FieldProjectionFilter {
   }
 
   public DeprecatedFieldProjectionFilter(String filterDescStr) {
-    Preconditions.checkNotNull(filterDescStr, "filterDescStr");
+    Objects.requireNonNull(filterDescStr, "filterDescStr cannot be null");
 
     filterPatterns = new LinkedList<PathGlobPatternStatus>();
 

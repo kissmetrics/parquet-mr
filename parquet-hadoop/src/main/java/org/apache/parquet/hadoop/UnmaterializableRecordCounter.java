@@ -20,9 +20,12 @@ package org.apache.parquet.hadoop;
 
 
 import org.apache.hadoop.conf.Configuration;
-import org.apache.parquet.Log;
+import org.apache.parquet.ParquetReadOptions;
 import org.apache.parquet.io.ParquetDecodingException;
 import org.apache.parquet.io.api.RecordMaterializer.RecordMaterializationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import java.util.Map;
 
 // Essentially taken from:
 // https://github.com/twitter/elephant-bird/blob/master/core/src/main/java/com/twitter/elephantbird/mapreduce/input/LzoRecordReader.java#L124
@@ -43,7 +46,7 @@ public class UnmaterializableRecordCounter {
   /* Tolerated percent bad records */
   public static final String BAD_RECORD_THRESHOLD_CONF_KEY = "parquet.read.bad.record.threshold";
 
-  private static final Log LOG = Log.getLog(UnmaterializableRecordCounter.class);
+  private static final Logger LOG = LoggerFactory.getLogger(UnmaterializableRecordCounter.class);
 
   private static final float DEFAULT_THRESHOLD =  0f;
 
@@ -57,6 +60,10 @@ public class UnmaterializableRecordCounter {
         conf.getFloat(BAD_RECORD_THRESHOLD_CONF_KEY, DEFAULT_THRESHOLD),
         totalNumRecords
      );
+  }
+
+  public UnmaterializableRecordCounter(ParquetReadOptions options, long totalNumRecords) {
+    this(getFloat(options, BAD_RECORD_THRESHOLD_CONF_KEY, DEFAULT_THRESHOLD), totalNumRecords);
   }
 
   public UnmaterializableRecordCounter(double errorThreshold, long totalNumRecords) {
@@ -82,6 +89,15 @@ public class UnmaterializableRecordCounter {
           numErrors, totalNumRecords, errorThreshold);
       LOG.error(message);
       throw new ParquetDecodingException(message, cause);
+    }
+  }
+
+  private static float getFloat(ParquetReadOptions options, String key, float defaultValue) {
+    String value = options.getProperty(key);
+    if (value != null) {
+      return Float.valueOf(value);
+    } else {
+      return defaultValue;
     }
   }
 }

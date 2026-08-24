@@ -41,10 +41,10 @@ tagrc=${tag}-rc${rc}
 
 echo "Preparing source for $tagrc"
 
-release_hash=`git rev-list $tag 2> /dev/null | head -n 1 `
+release_hash=`git rev-list "$tagrc" 2> /dev/null | head -n 1 `
 
 if [ -z "$release_hash" ]; then
-  echo "Cannot continue: unknown git tag: $tag"
+  echo "Cannot continue: unknown git tag: $tagrc"
   exit
 fi
 
@@ -58,8 +58,7 @@ git archive $release_hash --prefix $tag/ -o $tarball
 
 # sign the archive
 gpg --armor --output ${tarball}.asc --detach-sig $tarball
-gpg --print-md MD5 $tarball > ${tarball}.md5
-shasum $tarball > ${tarball}.sha
+shasum -a 512 $tarball > ${tarball}.sha512
 
 # check out the parquet RC folder
 svn co --depth=empty https://dist.apache.org/repos/dist/dev/parquet tmp
@@ -68,7 +67,7 @@ svn co --depth=empty https://dist.apache.org/repos/dist/dev/parquet tmp
 mkdir -p tmp/$tagrc
 cp ${tarball}* tmp/$tagrc
 svn add tmp/$tagrc
-svn ci -m 'Apache Parquet MR $version RC${rc}' tmp/$tagrc
+svn ci -m "Apache Parquet MR $version RC${rc}" tmp/$tagrc
 
 # clean up
 rm -rf tmp

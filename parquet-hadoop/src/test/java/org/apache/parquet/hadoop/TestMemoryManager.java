@@ -1,4 +1,4 @@
-/* 
+/*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
  * distributed with this work for additional information
@@ -6,9 +6,9 @@
  * to you under the Apache License, Version 2.0 (the
  * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
- * 
+ *
  *   http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -61,17 +61,18 @@ public class TestMemoryManager {
     conf.setLong(ParquetOutputFormat.BLOCK_SIZE, rowGroupSize);
 
     // the memory manager is not initialized until a writer is created
-    createWriter(1).close(null);
+    createWriter(0).close(null);
   }
 
   @Test
   public void testMemoryManagerUpperLimit() {
     // Verify the memory pool size
     // this value tends to change a little between setup and tests, so this
-    // validates that it is within 5% of the expected value
+    // validates that it is within 15% of the expected value
     long poolSize = ParquetOutputFormat.getMemoryManager().getTotalMemoryPool();
-    Assert.assertTrue("Pool size should be within 5% of the expected value",
-        Math.abs(expectedPoolSize - poolSize) < (long) (expectedPoolSize * 0.05));
+    Assert.assertTrue("Pool size should be within 15% of the expected value" +
+                    " (expected = " + expectedPoolSize + " actual = " + poolSize + ")",
+        Math.abs(expectedPoolSize - poolSize) < (long) (expectedPoolSize * 0.15));
   }
 
   @Test
@@ -133,12 +134,7 @@ public class TestMemoryManager {
     Assert.assertTrue("Pool should not hold 3 full row groups",
         poolSize < (3 * rowGroupSize));
 
-    Runnable callback = new Runnable() {
-      @Override
-      public void run() {
-        counter++;
-      }
-    };
+    Runnable callback = () -> counter++;
 
     // first-time registration should succeed
     ParquetOutputFormat.getMemoryManager()
@@ -182,10 +178,10 @@ public class TestMemoryManager {
   }
 
   private long getTotalAllocation() {
-    Set<InternalParquetRecordWriter> writers = ParquetOutputFormat
+    Set<InternalParquetRecordWriter<?>> writers = ParquetOutputFormat
         .getMemoryManager().getWriterList().keySet();
     long total = 0;
-    for (InternalParquetRecordWriter writer : writers) {
+    for (InternalParquetRecordWriter<?> writer : writers) {
       total += writer.getRowGroupSizeThreshold();
     }
     return total;

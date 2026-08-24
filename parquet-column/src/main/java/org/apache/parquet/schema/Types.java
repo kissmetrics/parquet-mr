@@ -1,4 +1,4 @@
-/* 
+/*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
  * distributed with this work for additional information
@@ -6,9 +6,9 @@
  * to you under the Apache License, Version 2.0 (the
  * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
- * 
+ *
  *   http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -21,10 +21,17 @@ package org.apache.parquet.schema;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 
 import org.apache.parquet.Preconditions;
+import org.apache.parquet.schema.ColumnOrder.ColumnOrderName;
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 import org.apache.parquet.schema.Type.ID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import static org.apache.parquet.schema.LogicalTypeAnnotation.mapType;
 
 /**
  * This class provides fluent builders that produce Parquet schema Types.
@@ -35,7 +42,7 @@ import org.apache.parquet.schema.Type.ID;
  *   Types.optional(INT32).named("number");
  * </pre>
  * <p>
- * The {@link #required(PrimitiveTypeName)} factory method produces a primitive
+ * The required({@link PrimitiveTypeName}) factory method produces a primitive
  * type builder, and the {@link PrimitiveBuilder#named(String)} builds the
  * {@link PrimitiveType}. Between {@code required} and {@code named}, other
  * builder methods can be used to add type annotations or other type metadata:
@@ -90,7 +97,7 @@ import org.apache.parquet.schema.Type.ID;
  *        .named("User")
  * </pre>
  * <p>
- * Maps are built similarly, using {@code requiredMap()} (or the optionalMap()
+ * Maps are built similarly, using {@code requiredMap()} (or the  {@link #optionalMap()}
  * version) to return a map builder. Map builders provide {@code key} to add
  * a primitive as key or a {@code groupKey} to add a group as key. {@code key()}
  * returns a MapKey builder, which extends a primitive builder. On the other hand,
@@ -102,6 +109,7 @@ import org.apache.parquet.schema.Type.ID;
  * can be built using {@code requiredGroupValue()} (or the optionalGroupValue()
  * version) that returns MapGroupValue builder.
  *
+ * <pre>
  *   // required group zipMap (MAP) {
  *   //   repeated group map (MAP_KEY_VALUE) {
  *   //     required float key
@@ -195,7 +203,7 @@ public class Types {
     protected final Class<? extends P> returnClass;
 
     protected Type.Repetition repetition = null;
-    protected OriginalType originalType = null;
+    protected LogicalTypeAnnotation logicalTypeAnnotation = null;
     protected Type.ID id = null;
     private boolean repetitionAlreadySet = false;
 
@@ -230,8 +238,7 @@ public class Types {
     protected final THIS repetition(Type.Repetition repetition) {
       Preconditions.checkArgument(!repetitionAlreadySet,
           "Repetition has already been set");
-      Preconditions.checkNotNull(repetition, "Repetition cannot be null");
-      this.repetition = repetition;
+      this.repetition = Objects.requireNonNull(repetition, "Repetition cannot be null");
       this.repetitionAlreadySet = true;
       return self();
     }
@@ -247,9 +254,32 @@ public class Types {
      *
      * @param type an {@code OriginalType}
      * @return this builder for method chaining
+     *
+     * @deprecated use {@link #as(LogicalTypeAnnotation)} with the corresponding logical type instead
      */
+    @Deprecated
     public THIS as(OriginalType type) {
-      this.originalType = type;
+      this.logicalTypeAnnotation = LogicalTypeAnnotation.fromOriginalType(type, null);
+      return self();
+    }
+
+    protected boolean newLogicalTypeSet;
+
+    /**
+     * Adds a type annotation ({@link LogicalTypeAnnotation}) to the type being built.
+     * <p>
+     * Type annotations are used to extend the types that parquet can store, by
+     * specifying how the primitive types should be interpreted. This keeps the
+     * set of primitive types to a minimum and reuses parquet's efficient
+     * encodings. For example, strings are stored as byte arrays (binary) with
+     * a UTF8 annotation.
+     *
+     * @param type an {@code {@link LogicalTypeAnnotation}}
+     * @return this builder for method chaining
+     */
+    public THIS as(LogicalTypeAnnotation type) {
+      this.logicalTypeAnnotation = type;
+      this.newLogicalTypeSet = true;
       return self();
     }
 
@@ -280,8 +310,8 @@ public class Types {
      * @return the parent {@code GroupBuilder} or the constructed {@code Type}
      */
     public P named(String name) {
-      Preconditions.checkNotNull(name, "Name is required");
-      Preconditions.checkNotNull(repetition, "Repetition is required");
+      Objects.requireNonNull(name, "Name is required");
+      Objects.requireNonNull(repetition, "Repetition is required");
 
       Type type = build(name);
       if (parent != null) {
@@ -300,17 +330,24 @@ public class Types {
       }
     }
 
+    protected OriginalType getOriginalType () {
+      return logicalTypeAnnotation == null ? null : logicalTypeAnnotation.toOriginalType();
+    }
   }
 
   public abstract static class
       BasePrimitiveBuilder<P, THIS extends BasePrimitiveBuilder<P, THIS>>
       extends Builder<THIS, P> {
+    private static final Logger LOGGER = LoggerFactory.getLogger(BasePrimitiveBuilder.class);
     private static final long MAX_PRECISION_INT32 = maxPrecision(4);
     private static final long MAX_PRECISION_INT64 = maxPrecision(8);
+    private static final String LOGICAL_TYPES_DOC_URL =
+        "https://github.com/apache/parquet-format/blob/master/LogicalTypes.md";
     private final PrimitiveTypeName primitiveType;
     private int length = NOT_SET;
     private int precision = NOT_SET;
     private int scale = NOT_SET;
+    private ColumnOrder columnOrder;
 
     private BasePrimitiveBuilder(P parent, PrimitiveTypeName type) {
       super(parent);
@@ -331,10 +368,13 @@ public class Types {
      * @param length an int length
      * @return this builder for method chaining
      */
-    public BasePrimitiveBuilder<P, THIS> length(int length) {
+    public THIS length(int length) {
       this.length = length;
-      return this;
+      return self();
     }
+
+    private boolean precisionAlreadySet;
+    private boolean scaleAlreadySet;
 
     /**
      * Adds the precision for a DECIMAL.
@@ -345,10 +385,14 @@ public class Types {
      *
      * @param precision an int precision value for the DECIMAL
      * @return this builder for method chaining
+     *
+     * @deprecated use {@link #as(LogicalTypeAnnotation)} with the corresponding decimal type instead
      */
-    public BasePrimitiveBuilder<P, THIS> precision(int precision) {
+    @Deprecated
+    public THIS precision(int precision) {
       this.precision = precision;
-      return this;
+      precisionAlreadySet = true;
+      return self();
     }
 
     /**
@@ -363,32 +407,66 @@ public class Types {
      *
      * @param scale an int scale value for the DECIMAL
      * @return this builder for method chaining
+     *
+     * @deprecated use {@link #as(LogicalTypeAnnotation)} with the corresponding decimal type instead
      */
-    public BasePrimitiveBuilder<P, THIS> scale(int scale) {
+    @Deprecated
+    public THIS scale(int scale) {
       this.scale = scale;
-      return this;
+      scaleAlreadySet = true;
+      return self();
+    }
+
+    /**
+     * Adds the column order for the primitive type.
+     * <p>
+     * In case of not set the default column order is {@link ColumnOrderName#TYPE_DEFINED_ORDER} except the type
+     * {@link PrimitiveTypeName#INT96} and the types annotated by {@link OriginalType#INTERVAL} where the default column
+     * order is {@link ColumnOrderName#UNDEFINED}.
+     *
+     * @param columnOrder
+     *          the column order for the primitive type
+     * @return this builder for method chaining
+     */
+    public THIS columnOrder(ColumnOrder columnOrder) {
+      this.columnOrder = columnOrder;
+      return self();
     }
 
     @Override
     protected PrimitiveType build(String name) {
       if (PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY == primitiveType) {
         Preconditions.checkArgument(length > 0,
-            "Invalid FIXED_LEN_BYTE_ARRAY length: " + length);
+            "Invalid FIXED_LEN_BYTE_ARRAY length: %s", length);
       }
 
       DecimalMetadata meta = decimalMetadata();
 
       // validate type annotations and required metadata
-      if (originalType != null) {
-        switch (originalType) {
-          case UTF8:
-          case JSON:
-          case BSON:
-            Preconditions.checkState(
-                primitiveType == PrimitiveTypeName.BINARY,
-                originalType.toString() + " can only annotate binary fields");
-            break;
-          case DECIMAL:
+      if (logicalTypeAnnotation != null) {
+        logicalTypeAnnotation.accept(new LogicalTypeAnnotation.LogicalTypeAnnotationVisitor<Boolean>() {
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.StringLogicalTypeAnnotation stringLogicalType) {
+            return checkBinaryPrimitiveType(stringLogicalType);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.JsonLogicalTypeAnnotation jsonLogicalType) {
+            return checkBinaryPrimitiveType(jsonLogicalType);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.BsonLogicalTypeAnnotation bsonLogicalType) {
+            return checkBinaryPrimitiveType(bsonLogicalType);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.UUIDLogicalTypeAnnotation uuidLogicalType) {
+            return checkFixedPrimitiveType(LogicalTypeAnnotation.UUIDLogicalTypeAnnotation.BYTES, uuidLogicalType);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.DecimalLogicalTypeAnnotation decimalLogicalType) {
             Preconditions.checkState(
                 (primitiveType == PrimitiveTypeName.INT32) ||
                 (primitiveType == PrimitiveTypeName.INT64) ||
@@ -399,56 +477,114 @@ public class Types {
             if (primitiveType == PrimitiveTypeName.INT32) {
               Preconditions.checkState(
                   meta.getPrecision() <= MAX_PRECISION_INT32,
-                  "INT32 cannot store " + meta.getPrecision() + " digits " +
-                      "(max " + MAX_PRECISION_INT32 + ")");
+                  "INT32 cannot store %s digits (max %s)", 
+                  meta.getPrecision(), MAX_PRECISION_INT32);
             } else if (primitiveType == PrimitiveTypeName.INT64) {
               Preconditions.checkState(
                   meta.getPrecision() <= MAX_PRECISION_INT64,
-                  "INT64 cannot store " + meta.getPrecision() + " digits " +
-                  "(max " + MAX_PRECISION_INT64 + ")");
+                  "INT64 cannot store %s digits (max %s)", 
+                  meta.getPrecision(), MAX_PRECISION_INT64);
+              if (meta.getPrecision() <= MAX_PRECISION_INT32) {
+                LOGGER.warn("Decimal with {} digits is stored in an INT64, but fits in an INT32. See {}.",
+                            precision, LOGICAL_TYPES_DOC_URL);
+              }
             } else if (primitiveType == PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY) {
               Preconditions.checkState(
                   meta.getPrecision() <= maxPrecision(length),
-                  "FIXED(" + length + ") cannot store " + meta.getPrecision() +
-                  " digits (max " + maxPrecision(length) + ")");
+                  "FIXED(%s) cannot store %s digits (max %s)", 
+                  length, meta.getPrecision(), maxPrecision(length));
             }
-            break;
-          case DATE:
-          case TIME_MILLIS:
-          case UINT_8:
-          case UINT_16:
-          case UINT_32:
-          case INT_8:
-          case INT_16:
-          case INT_32:
-            Preconditions.checkState(primitiveType == PrimitiveTypeName.INT32,
-                originalType.toString() + " can only annotate INT32");
-            break;
-          case TIME_MICROS:
-          case TIMESTAMP_MILLIS:
-          case TIMESTAMP_MICROS:
-          case UINT_64:
-          case INT_64:
-            Preconditions.checkState(primitiveType == PrimitiveTypeName.INT64,
-                originalType.toString() + " can only annotate INT64");
-            break;
-          case INTERVAL:
+            return Optional.of(true);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.DateLogicalTypeAnnotation dateLogicalType) {
+            return checkInt32PrimitiveType(dateLogicalType);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.TimeLogicalTypeAnnotation timeLogicalType) {
+            LogicalTypeAnnotation.TimeUnit unit = timeLogicalType.getUnit();
+            switch (unit) {
+              case MILLIS:
+                checkInt32PrimitiveType(timeLogicalType);
+                break;
+              case MICROS:
+              case NANOS:
+                checkInt64PrimitiveType(timeLogicalType);
+                break;
+              default:
+                throw new RuntimeException("Invalid time unit: " + unit);
+            }
+            return Optional.of(true);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.IntLogicalTypeAnnotation intLogicalType) {
+            int bitWidth = intLogicalType.getBitWidth();
+            switch (bitWidth) {
+              case 8:
+              case 16:
+              case 32:
+                checkInt32PrimitiveType(intLogicalType);
+                break;
+              case 64:
+                checkInt64PrimitiveType(intLogicalType);
+                break;
+              default:
+                throw new RuntimeException("Invalid bit width: " + bitWidth);
+            }
+            return Optional.of(true);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.TimestampLogicalTypeAnnotation timestampLogicalType) {
+            return checkInt64PrimitiveType(timestampLogicalType);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.IntervalLogicalTypeAnnotation intervalLogicalType) {
+            return checkFixedPrimitiveType(12, intervalLogicalType);
+          }
+
+          @Override
+          public Optional<Boolean> visit(LogicalTypeAnnotation.EnumLogicalTypeAnnotation enumLogicalType) {
+            return checkBinaryPrimitiveType(enumLogicalType);
+          }
+
+          private Optional<Boolean> checkFixedPrimitiveType(int l, LogicalTypeAnnotation logicalTypeAnnotation) {
             Preconditions.checkState(
-                (primitiveType == PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY) &&
-                (length == 12),
-                "INTERVAL can only annotate FIXED_LEN_BYTE_ARRAY(12)");
-            break;
-          case ENUM:
+                primitiveType == PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY && length == l,
+              "%s can only annotate FIXED_LEN_BYTE_ARRAY(%s)", logicalTypeAnnotation, l);
+            return Optional.of(true);
+          }
+
+          private Optional<Boolean> checkBinaryPrimitiveType(LogicalTypeAnnotation logicalTypeAnnotation) {
             Preconditions.checkState(
                 primitiveType == PrimitiveTypeName.BINARY,
-                "ENUM can only annotate binary fields");
-            break;
-          default:
-            throw new IllegalStateException(originalType + " can not be applied to a primitive type");
-        }
+              "%s can only annotate BINARY", logicalTypeAnnotation);
+            return Optional.of(true);
+          }
+
+          private Optional<Boolean> checkInt32PrimitiveType(LogicalTypeAnnotation logicalTypeAnnotation) {
+            Preconditions.checkState(primitiveType == PrimitiveTypeName.INT32,
+              "%s can only annotate INT32", logicalTypeAnnotation);
+            return Optional.of(true);
+          }
+
+          private Optional<Boolean> checkInt64PrimitiveType(LogicalTypeAnnotation logicalTypeAnnotation) {
+            Preconditions.checkState(primitiveType == PrimitiveTypeName.INT64,
+              "%s can only annotate INT64", logicalTypeAnnotation);
+            return Optional.of(true);
+          }
+        }).orElseThrow(() -> new IllegalStateException(logicalTypeAnnotation + " can not be applied to a primitive type"));
       }
 
-      return new PrimitiveType(repetition, primitiveType, length, name, originalType, meta, id);
+      if (newLogicalTypeSet) {
+        return new PrimitiveType(repetition, primitiveType, length, name, logicalTypeAnnotation, id, columnOrder);
+      } else {
+        return new PrimitiveType(repetition, primitiveType, length, name, getOriginalType(), meta, id, columnOrder);
+      }
     }
 
     private static long maxPrecision(int numBytes) {
@@ -461,12 +597,25 @@ public class Types {
 
     protected DecimalMetadata decimalMetadata() {
       DecimalMetadata meta = null;
-      if (OriginalType.DECIMAL == originalType) {
+      if (logicalTypeAnnotation instanceof LogicalTypeAnnotation.DecimalLogicalTypeAnnotation) {
+        LogicalTypeAnnotation.DecimalLogicalTypeAnnotation decimalType = (LogicalTypeAnnotation.DecimalLogicalTypeAnnotation) logicalTypeAnnotation;
+        if (newLogicalTypeSet) {
+          if (scaleAlreadySet) {
+            Preconditions.checkArgument(this.scale == decimalType.getScale(),
+              "Decimal scale should match with the scale of the logical type");
+          }
+          if (precisionAlreadySet) {
+            Preconditions.checkArgument(this.precision == decimalType.getPrecision(),
+              "Decimal precision should match with the precision of the logical type");
+          }
+          scale = decimalType.getScale();
+          precision = decimalType.getPrecision();
+        }
         Preconditions.checkArgument(precision > 0,
-            "Invalid DECIMAL precision: " + precision);
-        Preconditions.checkArgument(scale >= 0,
-            "Invalid DECIMAL scale: " + scale);
-        Preconditions.checkArgument(scale <= precision,
+            "Invalid DECIMAL precision: %s", precision);
+        Preconditions.checkArgument(this.scale >= 0,
+            "Invalid DECIMAL scale: %s", this.scale);
+        Preconditions.checkArgument(this.scale <= precision,
             "Invalid DECIMAL scale: cannot be greater than precision");
         meta = new DecimalMetadata(precision, scale);
       }
@@ -502,12 +651,12 @@ public class Types {
 
     private BaseGroupBuilder(P parent) {
       super(parent);
-      this.fields = new ArrayList<Type>();
+      this.fields = new ArrayList<>();
     }
 
     private BaseGroupBuilder(Class<P> returnType) {
       super(returnType);
-      this.fields = new ArrayList<Type>();
+      this.fields = new ArrayList<>();
     }
 
     @Override
@@ -515,7 +664,7 @@ public class Types {
 
     public PrimitiveBuilder<THIS> primitive(
         PrimitiveTypeName type, Type.Repetition repetition) {
-      return new PrimitiveBuilder<THIS> (self(), type)
+      return new PrimitiveBuilder<> (self(), type)
           .repetition(repetition);
     }
 
@@ -529,7 +678,7 @@ public class Types {
      */
     public PrimitiveBuilder<THIS> required(
         PrimitiveTypeName type) {
-      return new PrimitiveBuilder<THIS>(self(), type)
+      return new PrimitiveBuilder<>(self(), type)
           .repetition(Type.Repetition.REQUIRED);
     }
 
@@ -543,7 +692,7 @@ public class Types {
      */
     public PrimitiveBuilder<THIS> optional(
         PrimitiveTypeName type) {
-      return new PrimitiveBuilder<THIS>(self(), type)
+      return new PrimitiveBuilder<>(self(), type)
           .repetition(Type.Repetition.OPTIONAL);
     }
 
@@ -557,12 +706,12 @@ public class Types {
      */
     public PrimitiveBuilder<THIS> repeated(
         PrimitiveTypeName type) {
-      return new PrimitiveBuilder<THIS>(self(), type)
+      return new PrimitiveBuilder<>(self(), type)
           .repetition(Type.Repetition.REPEATED);
     }
 
     public GroupBuilder<THIS> group(Type.Repetition repetition) {
-      return new GroupBuilder<THIS>(self())
+      return new GroupBuilder<>(self())
           .repetition(repetition);
     }
 
@@ -573,7 +722,7 @@ public class Types {
      *          fields.
      */
     public GroupBuilder<THIS> requiredGroup() {
-      return new GroupBuilder<THIS>(self())
+      return new GroupBuilder<>(self())
           .repetition(Type.Repetition.REQUIRED);
     }
 
@@ -584,7 +733,7 @@ public class Types {
      *          fields.
      */
     public GroupBuilder<THIS> optionalGroup() {
-      return new GroupBuilder<THIS>(self())
+      return new GroupBuilder<>(self())
           .repetition(Type.Repetition.OPTIONAL);
     }
 
@@ -595,13 +744,14 @@ public class Types {
      *          fields.
      */
     public GroupBuilder<THIS> repeatedGroup() {
-      return new GroupBuilder<THIS>(self())
+      return new GroupBuilder<>(self())
           .repetition(Type.Repetition.REPEATED);
     }
 
     /**
      * Adds {@code type} as a sub-field to the group configured by this builder.
      *
+     * @param type the type to add as a field
      * @return this builder for additional fields.
      */
     public THIS addField(Type type) {
@@ -612,6 +762,7 @@ public class Types {
     /**
      * Adds {@code types} as sub-fields of the group configured by this builder.
      *
+     * @param types an array of types to add as fields
      * @return this builder for additional fields.
      */
     public THIS addFields(Type... types) {
@@ -621,26 +772,30 @@ public class Types {
 
     @Override
     protected GroupType build(String name) {
-      return new GroupType(repetition, name, originalType, fields, id);
+      if (newLogicalTypeSet) {
+        return new GroupType(repetition, name, logicalTypeAnnotation, fields, id);
+      } else {
+        return new GroupType(repetition, name, getOriginalType(), fields, id);
+      }
     }
 
     public MapBuilder<THIS> map(
         Type.Repetition repetition) {
-      return new MapBuilder<THIS>(self()).repetition(repetition);
+      return new MapBuilder<>(self()).repetition(repetition);
     }
 
     public MapBuilder<THIS> requiredMap() {
-      return new MapBuilder<THIS>(self())
+      return new MapBuilder<>(self())
           .repetition(Type.Repetition.REQUIRED);
     }
 
     public MapBuilder<THIS> optionalMap() {
-      return new MapBuilder<THIS>(self())
+      return new MapBuilder<>(self())
           .repetition(Type.Repetition.OPTIONAL);
     }
 
     public ListBuilder<THIS> list(Type.Repetition repetition) {
-      return new ListBuilder<THIS>(self()).repetition(repetition);
+      return new ListBuilder<>(self()).repetition(repetition);
     }
 
     public ListBuilder<THIS> requiredList() {
@@ -692,7 +847,7 @@ public class Types {
       public ValueBuilder<MP, M> value(PrimitiveTypeName type,
                                        Type.Repetition repetition) {
         mapBuilder.setKeyType(build("key"));
-        return new ValueBuilder<MP, M>(mapBuilder, type).repetition(repetition);
+        return new ValueBuilder<>(mapBuilder, type).repetition(repetition);
       }
 
       public ValueBuilder<MP, M> requiredValue(PrimitiveTypeName type) {
@@ -705,7 +860,7 @@ public class Types {
 
       public GroupValueBuilder<MP, M> groupValue(Type.Repetition repetition) {
         mapBuilder.setKeyType(build("key"));
-        return new GroupValueBuilder<MP, M>(mapBuilder).repetition(repetition);
+        return new GroupValueBuilder<>(mapBuilder).repetition(repetition);
       }
 
       public GroupValueBuilder<MP, M> requiredGroupValue() {
@@ -718,7 +873,7 @@ public class Types {
 
       public MapValueBuilder<MP, M> mapValue(Type.Repetition repetition) {
         mapBuilder.setKeyType(build("key"));
-        return new MapValueBuilder<MP, M>(mapBuilder).repetition(repetition);
+        return new MapValueBuilder<>(mapBuilder).repetition(repetition);
       }
 
       public MapValueBuilder<MP, M> requiredMapValue() {
@@ -731,7 +886,7 @@ public class Types {
 
       public ListValueBuilder<MP, M> listValue(Type.Repetition repetition) {
         mapBuilder.setKeyType(build("key"));
-        return new ListValueBuilder<MP, M>(mapBuilder).repetition(repetition);
+        return new ListValueBuilder<>(mapBuilder).repetition(repetition);
       }
 
       public ListValueBuilder<MP, M> requiredListValue() {
@@ -769,6 +924,7 @@ public class Types {
         this.mapBuilder = mapBuilder;
       }
 
+      @Override
       public MP named(String name) {
         mapBuilder.setValueType(build("value"));
         return mapBuilder.named(name);
@@ -798,7 +954,7 @@ public class Types {
       public ValueBuilder<MP, M> value(PrimitiveTypeName type,
                                        Type.Repetition repetition) {
         mapBuilder.setKeyType(build("key"));
-        return new ValueBuilder<MP, M>(mapBuilder, type).repetition(repetition);
+        return new ValueBuilder<>(mapBuilder, type).repetition(repetition);
       }
 
       public ValueBuilder<MP, M> requiredValue(PrimitiveTypeName type) {
@@ -811,7 +967,7 @@ public class Types {
 
       public GroupValueBuilder<MP, M> groupValue(Type.Repetition repetition) {
         mapBuilder.setKeyType(build("key"));
-        return new GroupValueBuilder<MP, M>(mapBuilder).repetition(repetition);
+        return new GroupValueBuilder<>(mapBuilder).repetition(repetition);
       }
 
       public GroupValueBuilder<MP, M> requiredGroupValue() {
@@ -824,7 +980,7 @@ public class Types {
 
       public MapValueBuilder<MP, M> mapValue(Type.Repetition repetition) {
         mapBuilder.setKeyType(build("key"));
-        return new MapValueBuilder<MP, M>(mapBuilder).repetition(repetition);
+        return new MapValueBuilder<>(mapBuilder).repetition(repetition);
       }
 
       public MapValueBuilder<MP, M> requiredMapValue() {
@@ -837,7 +993,7 @@ public class Types {
 
       public ListValueBuilder<MP, M> listValue(Type.Repetition repetition) {
         mapBuilder.setKeyType(build("key"));
-        return new ListValueBuilder<MP, M>(mapBuilder).repetition(repetition);
+        return new ListValueBuilder<>(mapBuilder).repetition(repetition);
       }
 
       public ListValueBuilder<MP, M> requiredListValue() {
@@ -870,6 +1026,7 @@ public class Types {
         this.mapBuilder = mapBuilder;
       }
 
+      @Override
       public MP named(String name) {
         mapBuilder.setValueType(build("value"));
         return mapBuilder.named(name);
@@ -890,6 +1047,7 @@ public class Types {
         this.mapBuilder = mapBuilder;
       }
 
+      @Override
       public MP named(String name) {
         mapBuilder.setValueType(build("value"));
         return mapBuilder.named(name);
@@ -910,6 +1068,7 @@ public class Types {
         this.mapBuilder = mapBuilder;
       }
 
+      @Override
       public MP named(String name) {
         mapBuilder.setValueType(build("value"));
         return mapBuilder.named(name);
@@ -948,7 +1107,7 @@ public class Types {
     protected abstract THIS self();
 
     public KeyBuilder<P, THIS> key(PrimitiveTypeName type) {
-      return new KeyBuilder<P, THIS>(self(), type);
+      return new KeyBuilder<>(self(), type);
     }
 
     public THIS key(Type type) {
@@ -957,12 +1116,12 @@ public class Types {
     }
 
     public GroupKeyBuilder<P, THIS> groupKey() {
-      return new GroupKeyBuilder<P, THIS>(self());
+      return new GroupKeyBuilder<>(self());
     }
 
     public ValueBuilder<P, THIS> value(PrimitiveTypeName type,
                                        Type.Repetition repetition) {
-      return new ValueBuilder<P, THIS>(self(), type).repetition(repetition);
+      return new ValueBuilder<>(self(), type).repetition(repetition);
     }
 
     public ValueBuilder<P, THIS> requiredValue(PrimitiveTypeName type) {
@@ -974,7 +1133,7 @@ public class Types {
     }
 
     public GroupValueBuilder<P, THIS> groupValue(Type.Repetition repetition) {
-      return new GroupValueBuilder<P, THIS>(self()).repetition(repetition);
+      return new GroupValueBuilder<>(self()).repetition(repetition);
     }
 
     public GroupValueBuilder<P, THIS> requiredGroupValue() {
@@ -986,7 +1145,7 @@ public class Types {
     }
 
     public MapValueBuilder<P, THIS> mapValue(Type.Repetition repetition) {
-      return new MapValueBuilder<P, THIS>(self()).repetition(repetition);
+      return new MapValueBuilder<>(self()).repetition(repetition);
     }
 
     public MapValueBuilder<P, THIS> requiredMapValue() {
@@ -998,7 +1157,7 @@ public class Types {
     }
 
     public ListValueBuilder<P, THIS> listValue(Type.Repetition repetition) {
-      return new ListValueBuilder<P, THIS>(self()).repetition(repetition);
+      return new ListValueBuilder<>(self()).repetition(repetition);
     }
 
     public ListValueBuilder<P, THIS> requiredListValue() {
@@ -1016,18 +1175,24 @@ public class Types {
 
     @Override
     protected Type build(String name) {
-      Preconditions.checkState(originalType == null,
+      Preconditions.checkState(logicalTypeAnnotation == null,
           "MAP is already a logical type and can't be changed.");
       if (keyType == null) {
         keyType = STRING_KEY;
       }
+
+      GroupBuilder<GroupType> builder = buildGroup(repetition).as(mapType());
+      if (id != null) {
+        builder.id(id.intValue());
+      }
+
       if (valueType != null) {
-        return buildGroup(repetition).as(OriginalType.MAP)
-            .repeatedGroup().addFields(keyType, valueType).named("map")
+        return builder
+            .repeatedGroup().addFields(keyType, valueType).named(ConversionPatterns.MAP_REPEATED_NAME)
             .named(name);
       } else {
-        return buildGroup(repetition).as(OriginalType.MAP)
-            .repeatedGroup().addFields(keyType).named("map")
+        return builder
+            .repeatedGroup().addFields(keyType).named(ConversionPatterns.MAP_REPEATED_NAME)
             .named(name);
       }
     }
@@ -1062,10 +1227,11 @@ public class Types {
       super(returnType);
     }
 
-    public void setElementType(Type elementType) {
+    public THIS setElementType(Type elementType) {
       Preconditions.checkState(this.elementType == null,
           "Only one element can be built with a ListBuilder");
       this.elementType = elementType;
+      return self();
     }
 
     public static class ElementBuilder<LP, L extends BaseListBuilder<LP, L>>
@@ -1077,6 +1243,7 @@ public class Types {
         this.listBuilder = listBuilder;
       }
 
+      @Override
       public LP named(String name) {
         listBuilder.setElementType(build("element"));
         return listBuilder.named(name);
@@ -1097,6 +1264,7 @@ public class Types {
         this.listBuilder = listBuilder;
       }
 
+      @Override
       public LP named(String name) {
         listBuilder.setElementType(build("element"));
         return listBuilder.named(name);
@@ -1157,17 +1325,23 @@ public class Types {
 
     @Override
     protected Type build(String name) {
-      Preconditions.checkState(originalType == null,
+      Preconditions.checkState(logicalTypeAnnotation == null,
           "LIST is already the logical type and can't be changed");
-      Preconditions.checkNotNull(elementType, "List element type");
-      return buildGroup(repetition).as(OriginalType.LIST)
+      Objects.requireNonNull(elementType, "List element type cannot be null");
+
+      GroupBuilder<GroupType> builder = buildGroup(repetition).as(OriginalType.LIST);
+      if (id != null) {
+        builder.id(id.intValue());
+      }
+
+      return builder
           .repeatedGroup().addFields(elementType).named("list")
           .named(name);
     }
 
     public ElementBuilder<P, THIS> element(PrimitiveTypeName type,
                                            Type.Repetition repetition) {
-      return new ElementBuilder<P, THIS>(self(), type).repetition(repetition);
+      return new ElementBuilder<>(self(), type).repetition(repetition);
     }
 
     public ElementBuilder<P, THIS> requiredElement(PrimitiveTypeName type) {
@@ -1179,7 +1353,7 @@ public class Types {
     }
 
     public GroupElementBuilder<P, THIS> groupElement(Type.Repetition repetition) {
-      return new GroupElementBuilder<P, THIS>(self()).repetition(repetition);
+      return new GroupElementBuilder<>(self()).repetition(repetition);
     }
 
     public GroupElementBuilder<P, THIS> requiredGroupElement() {
@@ -1191,7 +1365,7 @@ public class Types {
     }
 
     public MapElementBuilder<P, THIS> mapElement(Type.Repetition repetition) {
-      return new MapElementBuilder<P, THIS>(self()).repetition(repetition);
+      return new MapElementBuilder<>(self()).repetition(repetition);
     }
 
     public MapElementBuilder<P, THIS> requiredMapElement() {
@@ -1203,7 +1377,7 @@ public class Types {
     }
 
     public ListElementBuilder<P, THIS> listElement(Type.Repetition repetition) {
-      return new ListElementBuilder<P, THIS>(self()).repetition(repetition);
+      return new ListElementBuilder<>(self()).repetition(repetition);
     }
 
     public ListElementBuilder<P, THIS> requiredListElement() {
@@ -1252,7 +1426,7 @@ public class Types {
      */
     @Override
     public MessageType named(String name) {
-      Preconditions.checkNotNull(name, "Name is required");
+      Objects.requireNonNull(name, "Name is required");
       return new MessageType(name, fields);
     }
   }
@@ -1268,7 +1442,7 @@ public class Types {
 
   public static PrimitiveBuilder<PrimitiveType> primitive(PrimitiveTypeName type,
                                                           Type.Repetition repetition) {
-    return new PrimitiveBuilder<PrimitiveType>(PrimitiveType.class, type)
+    return new PrimitiveBuilder<>(PrimitiveType.class, type)
         .repetition(repetition);
   }
 
@@ -1279,7 +1453,7 @@ public class Types {
    * @return a {@link PrimitiveBuilder}
    */
   public static PrimitiveBuilder<PrimitiveType> required(PrimitiveTypeName type) {
-    return new PrimitiveBuilder<PrimitiveType>(PrimitiveType.class, type)
+    return new PrimitiveBuilder<>(PrimitiveType.class, type)
         .repetition(Type.Repetition.REQUIRED);
   }
 
@@ -1290,7 +1464,7 @@ public class Types {
    * @return a {@link PrimitiveBuilder}
    */
   public static PrimitiveBuilder<PrimitiveType> optional(PrimitiveTypeName type) {
-    return new PrimitiveBuilder<PrimitiveType>(PrimitiveType.class, type)
+    return new PrimitiveBuilder<>(PrimitiveType.class, type)
         .repetition(Type.Repetition.OPTIONAL);
   }
 
@@ -1301,13 +1475,13 @@ public class Types {
    * @return a {@link PrimitiveBuilder}
    */
   public static PrimitiveBuilder<PrimitiveType> repeated(PrimitiveTypeName type) {
-    return new PrimitiveBuilder<PrimitiveType>(PrimitiveType.class, type)
+    return new PrimitiveBuilder<>(PrimitiveType.class, type)
         .repetition(Type.Repetition.REPEATED);
   }
 
   public static GroupBuilder<GroupType> buildGroup(
       Type.Repetition repetition) {
-    return new GroupBuilder<GroupType>(GroupType.class).repetition(repetition);
+    return new GroupBuilder<>(GroupType.class).repetition(repetition);
   }
 
   /**
@@ -1316,7 +1490,7 @@ public class Types {
    * @return a {@link GroupBuilder}
    */
   public static GroupBuilder<GroupType> requiredGroup() {
-    return new GroupBuilder<GroupType>(GroupType.class)
+    return new GroupBuilder<>(GroupType.class)
         .repetition(Type.Repetition.REQUIRED);
   }
 
@@ -1326,7 +1500,7 @@ public class Types {
    * @return a {@link GroupBuilder}
    */
   public static GroupBuilder<GroupType> optionalGroup() {
-    return new GroupBuilder<GroupType>(GroupType.class)
+    return new GroupBuilder<>(GroupType.class)
         .repetition(Type.Repetition.OPTIONAL);
   }
 
@@ -1336,13 +1510,13 @@ public class Types {
    * @return a {@link GroupBuilder}
    */
   public static GroupBuilder<GroupType> repeatedGroup() {
-    return new GroupBuilder<GroupType>(GroupType.class)
+    return new GroupBuilder<>(GroupType.class)
         .repetition(Type.Repetition.REPEATED);
   }
 
 
   public static MapBuilder<GroupType> map(Type.Repetition repetition) {
-    return new MapBuilder<GroupType>(GroupType.class).repetition(repetition);
+    return new MapBuilder<>(GroupType.class).repetition(repetition);
   }
 
   public static MapBuilder<GroupType> requiredMap() {
@@ -1354,7 +1528,7 @@ public class Types {
   }
 
   public static ListBuilder<GroupType> list(Type.Repetition repetition) {
-    return new ListBuilder<GroupType>(GroupType.class).repetition(repetition);
+    return new ListBuilder<>(GroupType.class).repetition(repetition);
   }
 
   public static ListBuilder<GroupType> requiredList() {

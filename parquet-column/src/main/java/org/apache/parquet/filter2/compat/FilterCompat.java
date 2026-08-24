@@ -18,29 +18,31 @@
  */
 package org.apache.parquet.filter2.compat;
 
-import org.apache.parquet.Log;
 import org.apache.parquet.filter.UnboundRecordFilter;
 import org.apache.parquet.filter2.predicate.FilterPredicate;
 import org.apache.parquet.filter2.predicate.LogicalInverseRewriter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.apache.parquet.Preconditions.checkArgument;
-import static org.apache.parquet.Preconditions.checkNotNull;
+
+import java.util.Objects;
 
 /**
  * Parquet currently has two ways to specify a filter for dropping records at read time.
  * The first way, that only supports filtering records during record assembly, is found
  * in {@link org.apache.parquet.filter}. The new API (found in {@link org.apache.parquet.filter2}) supports
  * also filtering entire rowgroups of records without reading them at all.
- *
+ * <p>
  * This class defines a common interface that both of these filters share,
  * {@link Filter}. A Filter can be either an {@link UnboundRecordFilter} from the old API, or
  * a {@link FilterPredicate} from the new API, or a sentinel no-op filter.
- *
+ * <p>
  * Having this common interface simplifies passing a filter through the read path of parquet's
  * codebase.
  */
 public class FilterCompat {
-  private static final Log LOG = Log.getLog(FilterCompat.class);
+  private static final Logger LOG = LoggerFactory.getLogger(FilterCompat.class);
 
   /**
    * Anyone wanting to use a {@link Filter} need only implement this interface,
@@ -63,17 +65,20 @@ public class FilterCompat {
    * Given a FilterPredicate, return a Filter that wraps it.
    * This method also logs the filter being used and rewrites
    * the predicate to not include the not() operator.
+   *
+   * @param filterPredicate a filter predicate
+   * @return a filter for the given predicate
    */
   public static Filter get(FilterPredicate filterPredicate) {
-    checkNotNull(filterPredicate, "filterPredicate");
+    Objects.requireNonNull(filterPredicate, "filterPredicate cannot be null");
 
-    LOG.info("Filtering using predicate: " + filterPredicate);
+    LOG.info("Filtering using predicate: {}", filterPredicate);
 
     // rewrite the predicate to not include the not() operator
     FilterPredicate collapsedPredicate = LogicalInverseRewriter.rewrite(filterPredicate);
 
     if (!filterPredicate.equals(collapsedPredicate)) {
-      LOG.info("Predicate has been collapsed to: " + collapsedPredicate);
+      LOG.info("Predicate has been collapsed to: {}", collapsedPredicate);
     }
 
     return new FilterPredicateCompat(collapsedPredicate);
@@ -81,6 +86,9 @@ public class FilterCompat {
 
   /**
    * Given an UnboundRecordFilter, return a Filter that wraps it.
+   *
+   * @param unboundRecordFilter an unbound record filter
+   * @return a Filter for the given record filter (from the old API)
    */
   public static Filter get(UnboundRecordFilter unboundRecordFilter) {
     return new UnboundRecordFilterCompat(unboundRecordFilter);
@@ -89,10 +97,14 @@ public class FilterCompat {
   /**
    * Given either a FilterPredicate or the class of an UnboundRecordFilter, or neither (but not both)
    * return a Filter that wraps whichever was provided.
-   *
+   * <p>
    * Either filterPredicate or unboundRecordFilterClass must be null, or an exception is thrown.
-   *
+   * <p>
    * If both are null, the no op filter will be returned.
+   *
+   * @param filterPredicate a filter predicate, or null
+   * @param unboundRecordFilter an unbound record filter, or null
+   * @return a Filter wrapping either the predicate or the unbound record filter (from the old API)
    */
   public static Filter get(FilterPredicate filterPredicate, UnboundRecordFilter unboundRecordFilter) {
     checkArgument(filterPredicate == null || unboundRecordFilter == null,
@@ -109,12 +121,23 @@ public class FilterCompat {
     return NOOP;
   }
 
+  /**
+   * Returns whether filtering is required based on the specified filter. It is used to avoid any significant steps to
+   * prepare filtering if {@link #NOOP} is used.
+   *
+   * @param filter the filter to be checked
+   * @return {@code false} if the filter is {@code null} or is a no-op filter, {@code true} otherwise.
+   */
+  public static boolean isFilteringRequired(Filter filter) {
+    return filter != null && !(filter instanceof NoOpFilter);
+  }
+
   // wraps a FilterPredicate
   public static final class FilterPredicateCompat implements Filter {
     private final FilterPredicate filterPredicate;
 
     private FilterPredicateCompat(FilterPredicate filterPredicate) {
-      this.filterPredicate = checkNotNull(filterPredicate, "filterPredicate");
+      this.filterPredicate = Objects.requireNonNull(filterPredicate, "filterPredicate cannot be null");
     }
 
     public FilterPredicate getFilterPredicate() {
@@ -132,7 +155,7 @@ public class FilterCompat {
     private final UnboundRecordFilter unboundRecordFilter;
 
     private UnboundRecordFilterCompat(UnboundRecordFilter unboundRecordFilter) {
-      this.unboundRecordFilter = checkNotNull(unboundRecordFilter, "unboundRecordFilter");
+      this.unboundRecordFilter = Objects.requireNonNull(unboundRecordFilter, "unboundRecordFilter cannot be null");
     }
 
     public UnboundRecordFilter getUnboundRecordFilter() {

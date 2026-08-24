@@ -20,6 +20,7 @@ package org.apache.parquet.hadoop;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Objects;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.mapreduce.RecordWriter;
@@ -32,14 +33,10 @@ import org.apache.parquet.hadoop.api.WriteSupport;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 import org.apache.parquet.schema.MessageType;
 
-import static org.apache.parquet.Preconditions.checkNotNull;
-
 /**
  * Writes records to a Parquet file
  *
  * @see ParquetOutputFormat
- *
- * @author Julien Le Dem
  *
  * @param <T> the type of the materialized records
  */
@@ -56,10 +53,12 @@ public class ParquetRecordWriter<T> extends RecordWriter<Void, T> {
    * @param schema the schema of the records
    * @param extraMetaData extra meta data to write in the footer of the file
    * @param blockSize the size of a block in the file (this will be approximate)
+   * @param pageSize the size of a page in the file (this will be approximate)
    * @param compressor the compressor used to compress the pages
    * @param dictionaryPageSize the threshold for dictionary size
    * @param enableDictionary to enable the dictionary
    * @param validating if schema validation should be turned on
+   * @param writerVersion writer compatibility version
    */
   @Deprecated
   public ParquetRecordWriter(
@@ -92,10 +91,13 @@ public class ParquetRecordWriter<T> extends RecordWriter<Void, T> {
    * @param schema the schema of the records
    * @param extraMetaData extra meta data to write in the footer of the file
    * @param blockSize the size of a block in the file (this will be approximate)
+   * @param pageSize the size of a page in the file (this will be approximate)
    * @param compressor the compressor used to compress the pages
    * @param dictionaryPageSize the threshold for dictionary size
    * @param enableDictionary to enable the dictionary
    * @param validating if schema validation should be turned on
+   * @param writerVersion writer compatibility version
+   * @param memoryManager memory manager for the write
    */
   @Deprecated
   public ParquetRecordWriter(
@@ -118,7 +120,7 @@ public class ParquetRecordWriter<T> extends RecordWriter<Void, T> {
         .build();
     internalWriter = new InternalParquetRecordWriter<T>(w, writeSupport, schema,
         extraMetaData, blockSize, compressor, validating, props);
-    this.memoryManager = checkNotNull(memoryManager, "memoryManager");
+    this.memoryManager = Objects.requireNonNull(memoryManager, "memoryManager cannot be null");
     memoryManager.addWriter(internalWriter, blockSize);
     this.codecFactory = null;
   }
@@ -149,7 +151,7 @@ public class ParquetRecordWriter<T> extends RecordWriter<Void, T> {
     internalWriter = new InternalParquetRecordWriter<T>(w, writeSupport, schema,
         extraMetaData, blockSize, codecFactory.getCompressor(codec), validating,
         props);
-    this.memoryManager = checkNotNull(memoryManager, "memoryManager");
+    this.memoryManager = Objects.requireNonNull(memoryManager, "memoryManager cannot be null");
     memoryManager.addWriter(internalWriter, blockSize);
   }
 

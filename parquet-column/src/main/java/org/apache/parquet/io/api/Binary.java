@@ -1,4 +1,4 @@
-/* 
+/*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
  * distributed with this work for additional information
@@ -6,9 +6,9 @@
  * to you under the Apache License, Version 2.0 (the
  * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
- * 
+ *
  *   http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -23,13 +23,15 @@ import java.io.IOException;
 import java.io.ObjectStreamException;
 import java.io.OutputStream;
 import java.io.Serializable;
-import java.io.UnsupportedEncodingException;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 import org.apache.parquet.io.ParquetEncodingException;
-
-import static org.apache.parquet.bytes.BytesUtils.UTF8;
+import org.apache.parquet.schema.PrimitiveComparator;
 
 abstract public class Binary implements Comparable<Binary>, Serializable {
 
@@ -66,11 +68,20 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
 
   abstract boolean equals(Binary other);
 
+  /**
+   * @deprecated will be removed in 2.0.0. The comparison logic depends on the related logical type therefore this one
+   * might not be correct. The {@link java.util.Comparator} implementation for the related type available at
+   * {@link org.apache.parquet.schema.PrimitiveType#comparator} should be used instead.
+   */
+  @Override
+  @Deprecated
   abstract public int compareTo(Binary other);
 
-  abstract int compareTo(byte[] bytes, int offset, int length);
+  abstract int lexicographicCompare(Binary other);
 
-  abstract int compareTo(ByteBuffer bytes, int offset, int length);
+  abstract int lexicographicCompare(byte[] other, int otherOffset, int otherLength);
+
+  abstract int lexicographicCompare(ByteBuffer other, int otherOffset, int otherLength);
 
   abstract public ByteBuffer toByteBuffer();
 
@@ -125,11 +136,10 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
 
     @Override
     public String toStringUsingUTF8() {
-      return UTF8.decode(ByteBuffer.wrap(value, offset, length)).toString();
-      // TODO: figure out why the following line was much slower
-      // rdb: new String(...) is slower because it instantiates a new Decoder,
-      //      while Charset#decode uses a thread-local decoder cache
-      // return new String(value, offset, length, BytesUtils.UTF8);
+      // Charset#decode uses a thread-local decoder cache and is faster than
+      // new String(...) which instantiates a new Decoder per invocation
+      return StandardCharsets.UTF_8
+          .decode(ByteBuffer.wrap(value, offset, length)).toString();
     }
 
     @Override
@@ -184,17 +194,23 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
 
     @Override
     public int compareTo(Binary other) {
-      return other.compareTo(value, offset, length);
+      return PrimitiveComparator.UNSIGNED_LEXICOGRAPHICAL_BINARY_COMPARATOR.compare(this, other);
     }
 
     @Override
-    int compareTo(byte[] other, int otherOffset, int otherLength) {
-      return Binary.compareTwoByteArrays(value, offset, length, other, otherOffset, otherLength);
+    int lexicographicCompare(Binary other) {
+      // NOTE: We have to flip the sign, since we swap operands sides
+      return -other.lexicographicCompare(value, offset, length);
     }
 
     @Override
-    int compareTo(ByteBuffer bytes, int otherOffset, int otherLength) {
-      return Binary.compareByteArrayToByteBuffer(value, offset, length, bytes, otherOffset, otherLength);
+    int lexicographicCompare(byte[] other, int otherOffset, int otherLength) {
+      return Binary.lexicographicCompare(value, offset, length, other, otherOffset, otherLength);
+    }
+
+    @Override
+    int lexicographicCompare(ByteBuffer other, int otherOffset, int otherLength) {
+      return Binary.lexicographicCompare(value, offset, length, other, otherOffset, otherLength);
     }
 
     @Override
@@ -209,25 +225,44 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
 
   }
 
-  private static class FromStringBinary extends ByteArrayBackedBinary {
+  private static class FromStringBinary extends ByteBufferBackedBinary {
     public FromStringBinary(String value) {
-      // reused is false, because we do not
-      // hold on to the underlying bytes,
-      // and nobody else has a handle to them
+      // reused is false, because we do not hold on to the buffer after
+      // conversion, and nobody else has a handle to it
       super(encodeUTF8(value), false);
-    }
-
-    private static byte[] encodeUTF8(String value) {
-      try {
-        return value.getBytes("UTF-8");
-      } catch (UnsupportedEncodingException e) {
-        throw new ParquetEncodingException("UTF-8 not supported.", e);
-      }
     }
 
     @Override
     public String toString() {
       return "Binary{\"" + toStringUsingUTF8() + "\"}";
+    }
+
+    private static ByteBuffer encodeUTF8(String value) {
+      return ByteBuffer.wrap(value.getBytes(StandardCharsets.UTF_8));
+    }
+  }
+
+  private static class FromCharSequenceBinary extends ByteBufferBackedBinary {
+    public FromCharSequenceBinary(CharSequence value) {
+      // reused is false, because we do not hold on to the buffer after
+      // conversion, and nobody else has a handle to it
+      super(encodeUTF8(value), false);
+    }
+
+    @Override
+    public String toString() {
+      return "Binary{\"" + toStringUsingUTF8() + "\"}";
+    }
+
+    private static final ThreadLocal<CharsetEncoder> ENCODER =
+      ThreadLocal.withInitial(StandardCharsets.UTF_8::newEncoder);
+
+    private static ByteBuffer encodeUTF8(CharSequence value) {
+      try {
+        return ENCODER.get().encode(CharBuffer.wrap(value));
+      } catch (CharacterCodingException e) {
+        throw new ParquetEncodingException("UTF-8 not supported.", e);
+      }
     }
   }
 
@@ -258,7 +293,7 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
 
     @Override
     public String toStringUsingUTF8() {
-      return UTF8.decode(ByteBuffer.wrap(value)).toString();
+      return StandardCharsets.UTF_8.decode(ByteBuffer.wrap(value)).toString();
     }
 
     @Override
@@ -312,17 +347,23 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
 
     @Override
     public int compareTo(Binary other) {
-      return other.compareTo(value, 0, value.length);
+      return PrimitiveComparator.UNSIGNED_LEXICOGRAPHICAL_BINARY_COMPARATOR.compare(this, other);
     }
 
     @Override
-    int compareTo(byte[] other, int otherOffset, int otherLength) {
-      return Binary.compareTwoByteArrays(value, 0, value.length, other, otherOffset, otherLength);
+    int lexicographicCompare(Binary other) {
+      // NOTE: We have to flip the sign, since we swap operands sides
+      return -other.lexicographicCompare(value, 0, value.length);
     }
 
     @Override
-    int compareTo(ByteBuffer bytes, int otherOffset, int otherLength) {
-      return Binary.compareByteArrayToByteBuffer(value, 0, value.length, bytes, otherOffset, otherLength);
+    int lexicographicCompare(byte[] other, int otherOffset, int otherLength) {
+      return Binary.lexicographicCompare(this.value, 0, value.length, other, otherOffset, otherLength);
+    }
+
+    @Override
+    int lexicographicCompare(ByteBuffer other, int otherOffset, int otherLength) {
+      return Binary.lexicographicCompare(this.value, 0, value.length, other, otherOffset, otherLength);
     }
 
     @Override
@@ -359,6 +400,13 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
     private int offset;
     private int length;
 
+    public ByteBufferBackedBinary(ByteBuffer value, boolean isBackingBytesReused) {
+      this.value = value;
+      this.offset = value.position();
+      this.length = value.remaining();
+      this.isBackingBytesReused = isBackingBytesReused;
+    }
+
     public ByteBufferBackedBinary(ByteBuffer value, int offset, int length, boolean isBackingBytesReused) {
       this.value = value;
       this.offset = offset;
@@ -368,16 +416,23 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
 
     @Override
     public String toStringUsingUTF8() {
-      int limit = value.limit();
-      value.limit(offset+length);
-      int position = value.position();
-      value.position(offset);
-      // no corresponding interface to read a subset of a buffer, would have to slice it
-      // which creates another ByteBuffer object or do what is done here to adjust the
-      // limit/offset and set them back after
-      String ret = UTF8.decode(value).toString();
-      value.limit(limit);
-      value.position(position);
+      String ret;
+      if (value.hasArray()) {
+        ret = new String(value.array(), value.arrayOffset() + offset, length,
+            StandardCharsets.UTF_8);
+      } else {
+        int limit = value.limit();
+        value.limit(offset+length);
+        int position = value.position();
+        value.position(offset);
+        // no corresponding interface to read a subset of a buffer, would have to slice it
+        // which creates another ByteBuffer object or do what is done here to adjust the
+        // limit/offset and set them back after
+        ret = StandardCharsets.UTF_8.decode(value).toString();
+        value.limit(limit);
+        value.position(position);
+      }
+
       return ret;
     }
 
@@ -455,31 +510,38 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
 
     @Override
     public int compareTo(Binary other) {
+      return PrimitiveComparator.UNSIGNED_LEXICOGRAPHICAL_BINARY_COMPARATOR.compare(this, other);
+    }
+
+    @Override
+    int lexicographicCompare(Binary other) {
       if (value.hasArray()) {
-        return other.compareTo(value.array(), value.arrayOffset() + offset, length);
+        // NOTE: We have to flip the sign, since we swap operands sides
+        return -other.lexicographicCompare(value.array(), value.arrayOffset() + offset, length);
       } else {
-        return other.compareTo(value, offset, length);
+        // NOTE: We have to flip the sign, since we swap operands sides
+        return -other.lexicographicCompare(value, offset, length);
       }
     }
 
     @Override
-    int compareTo(byte[] other, int otherOffset, int otherLength) {
+    int lexicographicCompare(byte[] other, int otherOffset, int otherLength) {
       if (value.hasArray()) {
-        return Binary.compareTwoByteArrays(value.array(), value.arrayOffset() + offset, length,
-            other, otherOffset, otherLength);
-      } {
-        return Binary.compareByteBufferToByteArray(value, offset, length, other, otherOffset, otherLength);
+        return Binary.lexicographicCompare(value.array(), value.arrayOffset() + offset, length, other, otherOffset, otherLength);
+      } else {
+        // NOTE: We have to flip the sign, since we swap operands sides
+        return -Binary.lexicographicCompare(other, otherOffset, otherLength, value, offset, length);
       }
     }
 
     @Override
-    int compareTo(ByteBuffer bytes, int otherOffset, int otherLength) {
-      return Binary.compareTwoByteBuffers(value, offset, length, bytes, otherOffset, otherLength);
+    int lexicographicCompare(ByteBuffer other, int otherOffset, int otherLength) {
+      return Binary.lexicographicCompare(value, offset, length, other, otherOffset, otherLength);
     }
 
     @Override
     public ByteBuffer toByteBuffer() {
-      ByteBuffer ret = value.slice();
+      ByteBuffer ret = value.duplicate();
       ret.position(offset);
       ret.limit(offset + length);
       return ret;
@@ -521,11 +583,11 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
   }
 
   public static Binary fromReusedByteBuffer(final ByteBuffer value) {
-    return new ByteBufferBackedBinary(value, value.position(), value.remaining(), true);
+    return new ByteBufferBackedBinary(value, true);
   }
 
   public static Binary fromConstantByteBuffer(final ByteBuffer value) {
-    return new ByteBufferBackedBinary(value, value.position(), value.remaining(), false);
+    return new ByteBufferBackedBinary(value, false);
   }
 
   @Deprecated
@@ -536,8 +598,16 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
     return fromReusedByteBuffer(value); // Assume producer intends to reuse byte[]
   }
 
-  public static Binary fromString(final String value) {
+  public static Binary fromString(String value) {
     return new FromStringBinary(value);
+  }
+
+  public static Binary fromCharSequence(CharSequence value) {
+    return new FromCharSequenceBinary(value);
+  }
+
+  public static int lexicographicCompare(Binary one, Binary other) {
+    return one.lexicographicCompare(other);
   }
 
   /**
@@ -612,63 +682,56 @@ abstract public class Binary implements Comparable<Binary>, Serializable {
     return true;
   }
 
-  private static final int compareByteBufferToByteArray(ByteBuffer buf, int offset1, int length1,
-                                                        byte[] array, int offset2, int length2) {
-    return -1 * Binary.compareByteArrayToByteBuffer(array, offset1, length1, buf, offset2, length2);
-  }
-
-  private static final int compareByteArrayToByteBuffer(byte[] array1, int offset1, int length1,
-                                                        ByteBuffer buf, int offset2, int length2) {
-    if (array1 == null && buf == null) return 0;
-    int min_length = (length1 < length2) ? length1 : length2;
-    for (int i = 0; i < min_length; i++) {
-      if (array1[i + offset1] < buf.get(i + offset2)) {
-        return 1;
-      }
-      if (array1[i + offset1] > buf.get(i + offset2)) {
-        return -1;
-      }
-    }
-    // check remainder
-    if (length1 == length2) { return 0; }
-    else if (length1 < length2) { return 1;}
-    else { return -1; }
-  }
-
-  private static final int compareTwoByteBuffers(ByteBuffer buf1, int offset1, int length1,
-                                                        ByteBuffer buf2, int offset2, int length2) {
-    if (buf1 == null && buf2 == null) return 0;
-    int min_length = (length1 < length2) ? length1 : length2;
-    for (int i = 0; i < min_length; i++) {
-      if (buf1.get(i + offset1) < buf2.get(i + offset2)) {
-        return 1;
-      }
-      if (buf1.get(i + offset1) > buf2.get(i + offset2)) {
-        return -1;
-      }
-    }
-    // check remainder
-    if (length1 == length2) { return 0; }
-    else if (length1 < length2) { return 1;}
-    else { return -1; }
-  }
-
-  private static final int compareTwoByteArrays(byte[] array1, int offset1, int length1,
-                                                byte[] array2, int offset2, int length2) {
+  private static final int lexicographicCompare(byte[] array1, int offset1, int length1, byte[] array2, int offset2, int length2) {
     if (array1 == null && array2 == null) return 0;
-    if (array1 == array2 && offset1 == offset2 && length1 == length2) return 0;
-    int min_length = (length1 < length2) ? length1 : length2;
-    for (int i = 0; i < min_length; i++) {
-      if (array1[i + offset1] < array2[i + offset2]) {
-        return 1;
-      }
-      if (array1[i + offset1] > array2[i + offset2]) {
-        return -1;
+    if (array1 == null || array2 == null) return array1 != null ? 1 : -1;
+
+    int minLen = Math.min(length1, length2);
+    for (int i = 0; i < minLen; i++) {
+      int res = unsignedCompare(array1[i + offset1], array2[i + offset2]);
+      if (res != 0) {
+        return res;
       }
     }
-    // check remainder
-    if (length1 == length2) { return 0; }
-    else if (length1 < length2) { return 1;}
-    else { return -1; }
+
+    return length1 - length2;
+  }
+
+  private static final int lexicographicCompare(byte[] array, int offset1, int length1, ByteBuffer buffer, int offset2, int length2) {
+    if (array == null && buffer == null) return 0;
+    if (array == null || buffer == null) return array != null ? 1 : -1;
+
+    int minLen = Math.min(length1, length2);
+    for (int i = 0; i < minLen; i++) {
+      int res = unsignedCompare(array[i + offset1], buffer.get(i + offset2));
+      if (res != 0) {
+        return res;
+      }
+    }
+
+    return length1 - length2;
+  }
+
+  private static final int lexicographicCompare(ByteBuffer buffer1, int offset1, int length1, ByteBuffer buffer2, int offset2, int length2) {
+    if (buffer1 == null && buffer2 == null) return 0;
+    if (buffer1 == null || buffer2 == null) return buffer1 != null ? 1 : -1;
+
+    int minLen = Math.min(length1, length2);
+    for (int i = 0; i < minLen; i++) {
+      int res = unsignedCompare(buffer1.get(i + offset1), buffer2.get(i + offset2));
+      if (res != 0) {
+        return res;
+      }
+    }
+
+    return length1 - length2;
+  }
+
+  private static int unsignedCompare(byte b1, byte b2) {
+    return toUnsigned(b1) - toUnsigned(b2);
+  }
+
+  private static final int toUnsigned(byte b) {
+    return b & 0xFF;
   }
 }

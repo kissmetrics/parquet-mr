@@ -19,6 +19,7 @@
 package org.apache.parquet.thrift;
 
 import java.io.IOException;
+import java.util.Objects;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
@@ -30,11 +31,8 @@ import org.apache.parquet.hadoop.ParquetReader;
 import org.apache.parquet.hadoop.api.ReadSupport;
 import org.apache.parquet.hadoop.thrift.ThriftReadSupport;
 
-import static org.apache.parquet.Preconditions.checkNotNull;
-
 /**
  * To read a parquet file into thrift objects
- * @author Julien Le Dem
  * @param <T> the thrift type
  */
 public class ThriftParquetReader<T extends TBase<?,?>> extends ParquetReader<T> {
@@ -42,7 +40,7 @@ public class ThriftParquetReader<T extends TBase<?,?>> extends ParquetReader<T> 
   /**
    * @param file the file to read
    * @param thriftClass the class used to read
-   * @throws IOException
+   * @throws IOException if there is an error while reading
    * @deprecated use {@link #build(Path)}
    */
   @Deprecated
@@ -54,7 +52,7 @@ public class ThriftParquetReader<T extends TBase<?,?>> extends ParquetReader<T> 
    * @param conf the configuration
    * @param file the file to read
    * @param thriftClass the class used to read
-   * @throws IOException
+   * @throws IOException if there is an error while reading
    * @deprecated use {@link #build(Path)}
    */
   @Deprecated
@@ -65,7 +63,7 @@ public class ThriftParquetReader<T extends TBase<?,?>> extends ParquetReader<T> 
   /**
    * will use the thrift class based on the file metadata if a thrift class information is present
    * @param file the file to read
-   * @throws IOException
+   * @throws IOException if there is an error while reading
    * @deprecated use {@link #build(Path)}
    */
   @Deprecated
@@ -77,7 +75,7 @@ public class ThriftParquetReader<T extends TBase<?,?>> extends ParquetReader<T> 
    * will use the thrift class based on the file metadata if a thrift class information is present
    * @param conf the configuration
    * @param file the file to read
-   * @throws IOException
+   * @throws IOException if there is an error while reading
    * @deprecated use {@link #build(Path)}
    */
   @Deprecated
@@ -96,19 +94,19 @@ public class ThriftParquetReader<T extends TBase<?,?>> extends ParquetReader<T> 
     private Class<T> thriftClass;
 
     private Builder(Path file) {
-      this.file = checkNotNull(file, "file");
+      this.file = Objects.requireNonNull(file, "file cannot be null");
       this.conf = new Configuration();
       this.filter = FilterCompat.NOOP;
       this.thriftClass = null;
     }
 
     public Builder<T> withConf(Configuration conf) {
-      this.conf = checkNotNull(conf, "conf");
+      this.conf = Objects.requireNonNull(conf, "conf cannot be null");
       return this;
     }
 
     public Builder<T> withFilter(Filter filter) {
-      this.filter = checkNotNull(filter, "filter");
+      this.filter = Objects.requireNonNull(filter, "filter cannot be null");
       return this;
     }
 
@@ -116,9 +114,12 @@ public class ThriftParquetReader<T extends TBase<?,?>> extends ParquetReader<T> 
      * If this is called, the thrift class is used.
      * If not, will use the thrift class based on the file
      * metadata if a thrift class information is present.
+     *
+     * @param thriftClass a thrift class
+     * @return this for method chaining
      */
     public Builder<T> withThriftClass(Class<T> thriftClass) {
-      this.thriftClass = checkNotNull(thriftClass, "thriftClass");
+      this.thriftClass = Objects.requireNonNull(thriftClass, "thriftClass cannot be null");
       return this;
     }
 

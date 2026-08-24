@@ -38,13 +38,13 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 
+import org.apache.parquet.bytes.BytesInput;
 import org.apache.parquet.column.ParquetProperties;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
-import org.apache.parquet.Log;
 import org.apache.parquet.column.ColumnDescriptor;
 import org.apache.parquet.column.ColumnWriteStore;
 import org.apache.parquet.column.ColumnWriter;
@@ -67,10 +67,12 @@ import org.apache.parquet.schema.PrimitiveType;
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 import org.apache.parquet.schema.Type;
 import org.apache.parquet.schema.Type.Repetition;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @RunWith(Parameterized.class)
 public class TestColumnIO {
-  private static final Log LOG = Log.getLog(TestColumnIO.class);
+  private static final Logger LOG = LoggerFactory.getLogger(TestColumnIO.class);
 
   private static final String oneOfEach =
     "message Document {\n"
@@ -183,7 +185,7 @@ public class TestColumnIO {
     writeGroups(schemaWithExtraField, memPageStoreForSchemaWithExtraField, groupFactory2.newGroup().append("a", 1).append("b", 2).append("c",3));
 
     {
-      List<Group> groups = new ArrayList<Group>();
+      List<Group> groups = new ArrayList<>();
       groups.addAll(readGroups(memPageStoreForOriginalSchema, orginalSchema, schemaWithExtraField, 1));
       groups.addAll(readGroups(memPageStoreForSchemaWithExtraField, schemaWithExtraField, schemaWithExtraField, 1));
       // TODO: add once we have the support for empty projection
@@ -247,7 +249,7 @@ public class TestColumnIO {
     writeGroups(orginalSchema, store, groupFactory.newGroup().append("a", 1).append("b", 2));
 
     {
-      List<Group> groups = new ArrayList<Group>();
+      List<Group> groups = new ArrayList<>();
       groups.addAll(readGroups(store, orginalSchema, projectedSchema, 1));
       Object[][] expected = {
               {2},
@@ -277,7 +279,7 @@ public class TestColumnIO {
     ColumnIOFactory columnIOFactory = new ColumnIOFactory(true);
     MessageColumnIO columnIO = columnIOFactory.getColumnIO(requestedSchema, fileSchema);
     RecordReaderImplementation<Group> recordReader = getRecordReader(columnIO, requestedSchema, memPageStore);
-    List<Group> groups = new ArrayList<Group>();
+    List<Group> groups = new ArrayList<>();
     for (int i = 0; i < n; i++) {
       groups.add(recordReader.read());
     }
@@ -326,7 +328,7 @@ public class TestColumnIO {
 
       validateFSA(expectedFSA, columnIO, recordReader);
 
-      List<Group> records = new ArrayList<Group>();
+      List<Group> records = new ArrayList<>();
       records.add(recordReader.read());
       records.add(recordReader.read());
 
@@ -341,7 +343,7 @@ public class TestColumnIO {
     {
       MessageColumnIO columnIO2 = columnIOFactory.getColumnIO(schema2);
 
-      List<Group> records = new ArrayList<Group>();
+      List<Group> records = new ArrayList<>();
       RecordReaderImplementation<Group> recordReader = getRecordReader(columnIO2, schema2, memPageStore);
 
       validateFSA(expectedFSA2, columnIO2, recordReader);
@@ -401,7 +403,7 @@ public class TestColumnIO {
       }
       MessageType groupSchema = new MessageType("schema"+i, current);
       GroupFactory gf = new SimpleGroupFactory(groupSchema);
-      List<Group> groups = new ArrayList<Group>();
+      List<Group> groups = new ArrayList<>();
       Group root = gf.newGroup();
       Group currentGroup = root;
       for (int j = 0; j < i; j++) {
@@ -418,7 +420,7 @@ public class TestColumnIO {
       }
       MessageType groupSchema = new MessageType("schema"+(i+6), current);
       GroupFactory gf = new SimpleGroupFactory(groupSchema);
-      List<Group> groups = new ArrayList<Group>();
+      List<Group> groups = new ArrayList<>();
       Group rootDefined = gf.newGroup();
       Group rootUndefined = gf.newGroup();
       Group currentDefinedGroup = rootDefined;
@@ -439,7 +441,7 @@ public class TestColumnIO {
       }
       MessageType groupSchema = new MessageType("schema"+(i+12), current);
       GroupFactory gf = new SimpleGroupFactory(groupSchema);
-      List<Group> groups = new ArrayList<Group>();
+      List<Group> groups = new ArrayList<>();
       Group rootDefined = gf.newGroup();
       Group rootUndefined = gf.newGroup();
       Group currentDefinedGroup = rootDefined;
@@ -492,7 +494,7 @@ public class TestColumnIO {
   }
 
   private void log(Object o) {
-    LOG.info(o);
+    LOG.info("{}", o);
   }
 
   private void validateFSA(int[][] expectedFSA, MessageColumnIO columnIO, RecordReaderImplementation<?> recordReader) {
@@ -555,7 +557,7 @@ public class TestColumnIO {
 
   @Test
   public void testGroupWriter() {
-    List<Group> result = new ArrayList<Group>();
+    List<Group> result = new ArrayList<>();
     final GroupRecordConverter groupRecordConverter = new GroupRecordConverter(schema);
     RecordConsumer groupConsumer = new ConverterConsumer(groupRecordConverter.getRootConverter(), schema);
     GroupWriter groupWriter = new GroupWriter(new RecordConsumerLoggingWrapper(groupConsumer), schema);

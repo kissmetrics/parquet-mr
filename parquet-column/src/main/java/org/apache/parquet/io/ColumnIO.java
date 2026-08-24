@@ -22,19 +22,13 @@ package org.apache.parquet.io;
 import java.util.Arrays;
 import java.util.List;
 
-import org.apache.parquet.Log;
 import org.apache.parquet.schema.Type;
 import org.apache.parquet.schema.Type.Repetition;
 
 /**
  * a structure used to serialize deserialize records
- *
- * @author Julien Le Dem
- *
  */
 abstract public class ColumnIO {
-
-  static final boolean DEBUG = Log.DEBUG;
 
   private final GroupColumnIO parent;
   private final Type type;
@@ -53,7 +47,7 @@ abstract public class ColumnIO {
     this.name = type.getName();
   }
 
-  String[] getFieldPath() {
+  public String[] getFieldPath() {
     return fieldPath;
   }
 
@@ -77,11 +71,17 @@ abstract public class ColumnIO {
     return name;
   }
 
-  int getRepetitionLevel() {
+  /**
+   * Returns the maximum repetition level for this column
+   */
+  public int getRepetitionLevel() {
     return repetitionLevel;
   }
 
-  int getDefinitionLevel() {
+  /**
+   * Returns the maximum definition level for this column
+   */
+  public int getDefinitionLevel() {
     return definitionLevel;
   }
 

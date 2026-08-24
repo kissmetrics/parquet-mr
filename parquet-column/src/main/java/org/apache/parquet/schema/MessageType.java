@@ -1,4 +1,4 @@
-/* 
+/*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
  * distributed with this work for additional information
@@ -6,9 +6,9 @@
  * to you under the Apache License, Version 2.0 (the
  * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
- * 
+ *
  *   http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -26,9 +26,6 @@ import org.apache.parquet.io.InvalidRecordException;
 
 /**
  * The root of a schema
- *
- * @author Julien Le Dem
- *
  */
 public final class MessageType extends GroupType {
 
@@ -65,13 +62,14 @@ public final class MessageType extends GroupType {
   public void writeToStringBuilder(StringBuilder sb, String indent) {
     sb.append("message ")
         .append(getName())
-        .append(getOriginalType() == null ? "" : " (" + getOriginalType() +")")
+        .append(getLogicalTypeAnnotation() == null ? "" : " (" + getLogicalTypeAnnotation().toString() +")")
         .append(" {\n");
     membersDisplayString(sb, "  ");
     sb.append("}\n");
   }
 
   /**
+   * @param path an array of strings representing the name path in this type
    * @return the max repetition level that might be needed to encode the
    * type at 'path'.
    */
@@ -80,6 +78,7 @@ public final class MessageType extends GroupType {
   }
 
   /**
+   * @param path an array of strings representing the name path in this type
    * @return the max repetition level that might be needed to encode the
    * type at 'path'.
    */
@@ -95,8 +94,7 @@ public final class MessageType extends GroupType {
     int maxRep = getMaxRepetitionLevel(path);
     int maxDef = getMaxDefinitionLevel(path);
     PrimitiveType type = getType(path).asPrimitiveType();
-    return new ColumnDescriptor(path, type.getPrimitiveTypeName(),
-                                type.getTypeLength(), maxRep, maxDef);
+    return new ColumnDescriptor(path, type, maxRep, maxDef);
   }
 
   public List<String[]> getPaths() {
@@ -105,14 +103,13 @@ public final class MessageType extends GroupType {
 
   public List<ColumnDescriptor> getColumns() {
     List<String[]> paths = this.getPaths(0);
-    List<ColumnDescriptor> columns = new ArrayList<ColumnDescriptor>(paths.size());
+    List<ColumnDescriptor> columns = new ArrayList<>(paths.size());
     for (String[] path : paths) {
       // TODO: optimize this
       PrimitiveType primitiveType = getType(path).asPrimitiveType();
       columns.add(new ColumnDescriptor(
                       path,
-                      primitiveType.getPrimitiveTypeName(),
-                      primitiveType.getTypeLength(),
+                      primitiveType,
                       getMaxRepetitionLevel(path),
                       getMaxDefinitionLevel(path)));
     }
@@ -128,7 +125,7 @@ public final class MessageType extends GroupType {
   }
 
   public <T> T convertWith(TypeConverter<T> converter) {
-    final ArrayList<GroupType> path = new ArrayList<GroupType>();
+    final ArrayList<GroupType> path = new ArrayList<>();
     path.add(this);
     return converter.convertMessageType(this, convertChildren(path, converter));
   }

@@ -28,7 +28,7 @@ import static org.apache.parquet.Preconditions.checkArgument;
  * {@code Class<int>} to {@code Class<Integer>}
  */
 public class PrimitiveToBoxedClass {
-  private static final Map<Class<?>, Class<?>> primitiveToBoxed = new HashMap<Class<?>, Class<?>>();
+  private static final Map<Class<?>, Class<?>> primitiveToBoxed = new HashMap<>();
 
   static {
     primitiveToBoxed.put(boolean.class, Boolean.class);
@@ -42,7 +42,7 @@ public class PrimitiveToBoxedClass {
   }
 
   public static Class<?> get(Class<?> c) {
-    checkArgument(c.isPrimitive(), "Class " + c + " is not primitive!");
+    checkArgument(c.isPrimitive(), "Class %s is not primitive!", c);
     return primitiveToBoxed.get(c);
   }
 

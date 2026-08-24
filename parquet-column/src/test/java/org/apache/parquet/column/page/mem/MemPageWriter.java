@@ -18,34 +18,48 @@
  */
 package org.apache.parquet.column.page.mem;
 
-import static org.apache.parquet.Log.DEBUG;
-import static org.apache.parquet.bytes.BytesInput.copy;
+import org.apache.parquet.bytes.BytesInput;
+import org.apache.parquet.column.Encoding;
+import org.apache.parquet.column.page.DataPage;
+import org.apache.parquet.column.page.DataPageV1;
+import org.apache.parquet.column.page.DataPageV2;
+import org.apache.parquet.column.page.DictionaryPage;
+import org.apache.parquet.column.page.PageWriter;
+import org.apache.parquet.column.statistics.Statistics;
+import org.apache.parquet.io.ParquetEncodingException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.apache.parquet.Log;
-import org.apache.parquet.bytes.BytesInput;
-import org.apache.parquet.column.Encoding;
-import org.apache.parquet.column.page.DataPageV1;
-import org.apache.parquet.column.page.DataPageV2;
-import org.apache.parquet.column.page.DictionaryPage;
-import org.apache.parquet.column.page.DataPage;
-import org.apache.parquet.column.page.PageWriter;
-import org.apache.parquet.column.statistics.Statistics;
-import org.apache.parquet.io.ParquetEncodingException;
+import static org.apache.parquet.bytes.BytesInput.copy;
 
 public class MemPageWriter implements PageWriter {
-  private static final Log LOG = Log.getLog(MemPageWriter.class);
+  private static final Logger LOG = LoggerFactory.getLogger(MemPageWriter.class);
 
-  private final List<DataPage> pages = new ArrayList<DataPage>();
+  private final List<DataPage> pages = new ArrayList<>();
   private DictionaryPage dictionaryPage;
   private long memSize = 0;
   private long totalValueCount = 0;
 
   @Override
-  public void writePage(BytesInput bytesInput, int valueCount, Statistics statistics, Encoding rlEncoding, Encoding dlEncoding, Encoding valuesEncoding)
+  public void writeCompressedPage(BytesInput compressedBytes, int uncompressedSize,
+                                  int valueCount, int rowCount, Statistics<?> statistics,
+                                  Encoding rlEncoding, Encoding dlEncoding,
+                                  Encoding valuesEncoding) throws IOException {
+    if (valueCount == 0) {
+      throw new ParquetEncodingException("illegal page of 0 values");
+    }
+    memSize += compressedBytes.size();
+    pages.add(new DataPageV1(BytesInput.copy(compressedBytes), valueCount, uncompressedSize, statistics, rlEncoding, dlEncoding, valuesEncoding));
+    totalValueCount += valueCount;
+    LOG.debug("compressed page written for {} bytes and {} records", compressedBytes.size(), valueCount);
+  }
+
+  @Override
+  public void writePage(BytesInput bytesInput, int valueCount, Statistics<?> statistics, Encoding rlEncoding, Encoding dlEncoding, Encoding valuesEncoding)
       throws IOException {
     if (valueCount == 0) {
       throw new ParquetEncodingException("illegal page of 0 values");
@@ -53,7 +67,29 @@ public class MemPageWriter implements PageWriter {
     memSize += bytesInput.size();
     pages.add(new DataPageV1(BytesInput.copy(bytesInput), valueCount, (int)bytesInput.size(), statistics, rlEncoding, dlEncoding, valuesEncoding));
     totalValueCount += valueCount;
-    if (DEBUG) LOG.debug("page written for " + bytesInput.size() + " bytes and " + valueCount + " records");
+    LOG.debug("page written for {} bytes and {} records", bytesInput.size(), valueCount);
+  }
+
+  @Override
+  public void writePage(BytesInput bytesInput, int valueCount, int rowCount, Statistics<?> statistics,
+      Encoding rlEncoding, Encoding dlEncoding, Encoding valuesEncoding) throws IOException {
+    writePage(bytesInput, valueCount, statistics, rlEncoding, dlEncoding, valuesEncoding);
+  }
+
+  @Override
+  public void writeCompressedPageV2(int rowCount, int nullCount, int valueCount,
+                                    BytesInput repetitionLevels, BytesInput definitionLevels,
+                                    Encoding dataEncoding, BytesInput compressedData,
+                                    int uncompressedSize, Statistics<?> statistics) throws IOException {
+    if (valueCount == 0) {
+      throw new ParquetEncodingException("illegal page of 0 values");
+    }
+    long size = repetitionLevels.size() + definitionLevels.size() + compressedData.size();
+    memSize += size;
+    pages.add(DataPageV2.compressed(rowCount, nullCount, valueCount, copy(repetitionLevels),
+        copy(definitionLevels), dataEncoding, copy(compressedData), uncompressedSize, statistics));
+    totalValueCount += valueCount;
+    LOG.debug("compressed page written for {} bytes and {} records", size, valueCount);
   }
 
   @Override
@@ -67,8 +103,7 @@ public class MemPageWriter implements PageWriter {
     memSize += size;
     pages.add(DataPageV2.uncompressed(rowCount, nullCount, valueCount, copy(repetitionLevels), copy(definitionLevels), dataEncoding, copy(data), statistics));
     totalValueCount += valueCount;
-    if (DEBUG) LOG.debug("page written for " + size + " bytes and " + valueCount + " records");
-
+    LOG.debug("page written for {} bytes and {} records", size, valueCount);
   }
 
   @Override
@@ -95,13 +130,19 @@ public class MemPageWriter implements PageWriter {
   }
 
   @Override
+  public void writeCompressedDictionaryPage(DictionaryPage compressedDictionaryPage) throws IOException {
+    // This writer never compresses, so a "compressed" dictionary page is stored as-is.
+    writeDictionaryPage(compressedDictionaryPage);
+  }
+
+  @Override
   public void writeDictionaryPage(DictionaryPage dictionaryPage) throws IOException {
     if (this.dictionaryPage != null) {
       throw new ParquetEncodingException("Only one dictionary page per block");
     }
     this.memSize += dictionaryPage.getBytes().size();
     this.dictionaryPage = dictionaryPage.copy();
-    if (DEBUG) LOG.debug("dictionary page written for " + dictionaryPage.getBytes().size() + " bytes and " + dictionaryPage.getDictionarySize() + " records");
+    LOG.debug("dictionary page written for {} bytes and {} records", dictionaryPage.getBytes().size(), dictionaryPage.getDictionarySize());
   }
 
   @Override

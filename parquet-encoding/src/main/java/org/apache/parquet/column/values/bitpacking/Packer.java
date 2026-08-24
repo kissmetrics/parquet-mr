@@ -20,9 +20,6 @@ package org.apache.parquet.column.values.bitpacking;
 
 /**
  * Factory for packing implementations
- *
- * @author Julien Le Dem
- *
  */
 public enum Packer {
 
@@ -39,6 +36,16 @@ public enum Packer {
     public BytePacker newBytePacker(int width) {
       return beBytePackerFactory.newBytePacker(width);
     }
+
+    @Override
+    public BytePacker newBytePackerVector(int width) {
+      throw new RuntimeException("Not currently supported!");
+    }
+
+    @Override
+    public BytePackerForLong newBytePackerForLong(int width) {
+      return beBytePackerForLongFactory.newBytePackerForLong(width);
+    }
   },
 
   /**
@@ -54,6 +61,26 @@ public enum Packer {
     public BytePacker newBytePacker(int width) {
       return leBytePackerFactory.newBytePacker(width);
     }
+
+    @Override
+    public BytePacker newBytePackerVector(int width) {
+      if (leBytePacker512VectorFactory == null) {
+        synchronized (Packer.class) {
+          if (leBytePacker512VectorFactory == null) {
+            leBytePacker512VectorFactory = getBytePackerFactory("ByteBitPacking512VectorLE");
+          }
+        }
+      }
+      if (leBytePacker512VectorFactory == null) {
+        throw new RuntimeException("No enable java vector plugin on little endian architectures");
+      }
+      return leBytePacker512VectorFactory.newBytePacker(width);
+    }
+
+    @Override
+    public BytePackerForLong newBytePackerForLong(int width) {
+      return leBytePackerForLongFactory.newBytePackerForLong(width);
+    }
   };
 
   private static IntPackerFactory getIntPackerFactory(String name) {
@@ -64,26 +91,27 @@ public enum Packer {
     return (BytePackerFactory)getStaticField("org.apache.parquet.column.values.bitpacking." + name, "factory");
   }
 
+  private static BytePackerForLongFactory getBytePackerForLongFactory(String name) {
+    return (BytePackerForLongFactory)getStaticField("org.apache.parquet.column.values.bitpacking." + name, "factory");
+  }
+
   private static Object getStaticField(String className, String fieldName) {
     try {
       return Class.forName(className).getField(fieldName).get(null);
-    } catch (IllegalArgumentException e) {
-      throw new RuntimeException(e);
-    } catch (IllegalAccessException e) {
-      throw new RuntimeException(e);
-    } catch (NoSuchFieldException e) {
-      throw new RuntimeException(e);
-    } catch (SecurityException e) {
-      throw new RuntimeException(e);
-    } catch (ClassNotFoundException e) {
+    } catch (IllegalArgumentException | IllegalAccessException
+        | NoSuchFieldException | SecurityException | ClassNotFoundException e) {
       throw new RuntimeException(e);
     }
   }
 
-  static BytePackerFactory beBytePackerFactory = getBytePackerFactory("ByteBitPackingBE");
   static IntPackerFactory beIntPackerFactory = getIntPackerFactory("LemireBitPackingBE");
-  static BytePackerFactory leBytePackerFactory = getBytePackerFactory("ByteBitPackingLE");
   static IntPackerFactory leIntPackerFactory = getIntPackerFactory("LemireBitPackingLE");
+  static BytePackerFactory beBytePackerFactory = getBytePackerFactory("ByteBitPackingBE");
+  static BytePackerFactory leBytePackerFactory = getBytePackerFactory("ByteBitPackingLE");
+  // ByteBitPacking512VectorLE is not enabled default, so leBytePacker512VectorFactory cannot be initialized as a static property
+  static BytePackerFactory leBytePacker512VectorFactory = null;
+  static BytePackerForLongFactory beBytePackerForLongFactory = getBytePackerForLongFactory("ByteBitPackingForLongBE");
+  static BytePackerForLongFactory leBytePackerForLongFactory = getBytePackerForLongFactory("ByteBitPackingForLongLE");
 
   /**
    * @param width the width in bits of the packed values
@@ -96,4 +124,14 @@ public enum Packer {
    * @return a byte based packer
    */
   public abstract BytePacker newBytePacker(int width);
+
+  public BytePacker newBytePackerVector(int width) {
+    throw new RuntimeException("newBytePackerVector must be implemented by subclasses!");
+  }
+
+  /**
+   * @param width the width in bits of the packed values
+   * @return a byte based packer for INT64
+   */
+  public abstract BytePackerForLong newBytePackerForLong(int width);
 }

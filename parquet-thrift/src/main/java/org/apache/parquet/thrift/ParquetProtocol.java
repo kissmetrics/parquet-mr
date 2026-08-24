@@ -32,9 +32,6 @@ import org.apache.thrift.protocol.TStruct;
 
 /**
  * Allows simple implementation of partial protocols
- *
- * @author Julien Le Dem
- *
  */
 public abstract class ParquetProtocol extends TProtocol {
 
@@ -274,6 +271,11 @@ public abstract class ParquetProtocol extends TProtocol {
 
   @Override
   public ByteBuffer readBinary() throws TException {
+    throw exception();
+  }
+
+  @Override
+  public int getMinSerializedSize(byte type) throws TException {
     throw exception();
   }
 

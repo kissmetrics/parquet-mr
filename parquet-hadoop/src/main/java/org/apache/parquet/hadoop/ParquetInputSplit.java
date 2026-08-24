@@ -1,4 +1,4 @@
-/* 
+/*
  * Licensed to the Apache Software Foundation (ASF) under one
  * or more contributor license agreements.  See the NOTICE file
  * distributed with this work for additional information
@@ -6,9 +6,9 @@
  * to you under the Apache License, Version 2.0 (the
  * "License"); you may not use this file except in compliance
  * with the License.  You may obtain a copy of the License at
- * 
+ *
  *   http://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
@@ -26,7 +26,6 @@ import java.io.DataOutput;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
@@ -48,10 +47,10 @@ import org.apache.parquet.schema.MessageTypeParser;
  *
  * This class is private to the ParquetInputFormat.
  * Backward compatibility is not maintained.
- *
- * @author Julien Le Dem
+ * @deprecated will be removed in 2.0.0. use org.apache.hadoop.mapred.FileSplit instead.
  */
 @Private
+@Deprecated
 public class ParquetInputSplit extends FileSplit implements Writable {
 
 
@@ -68,15 +67,15 @@ public class ParquetInputSplit extends FileSplit implements Writable {
   /**
    * For compatibility only
    * use {@link ParquetInputSplit#ParquetInputSplit(Path, long, long, long, String[], long[])}
-   * @param path
-   * @param start
-   * @param length
-   * @param hosts
-   * @param blocks
-   * @param requestedSchema
-   * @param fileSchema
-   * @param extraMetadata
-   * @param readSupportMetadata
+   * @param path a Path
+   * @param start split start location
+   * @param length split length
+   * @param hosts locality information for this split
+   * @param blocks Parquet blocks in this split
+   * @param requestedSchema the requested schema
+   * @param fileSchema the file schema
+   * @param extraMetadata string map of file metadata
+   * @param readSupportMetadata string map of metadata from read support
    */
   @Deprecated
   public ParquetInputSplit(
@@ -89,7 +88,7 @@ public class ParquetInputSplit extends FileSplit implements Writable {
       String fileSchema,
       Map<String, String> extraMetadata,
       Map<String, String> readSupportMetadata) {
-    this(path, start, length, end(blocks, requestedSchema), hosts, offsets(blocks));
+    this(path, start, end(blocks, requestedSchema), length, hosts, offsets(blocks));
   }
 
   private static long end(List<BlockMetaData> blocks, String requestedSchema) {
@@ -130,7 +129,7 @@ public class ParquetInputSplit extends FileSplit implements Writable {
    *
    * @param split a mapreduce FileSplit
    * @return a ParquetInputSplit
-   * @throws IOException
+   * @throws IOException if there is an error while creating the Parquet split
    */
   static ParquetInputSplit from(FileSplit split) throws IOException {
     return new ParquetInputSplit(split.getPath(),
@@ -142,9 +141,9 @@ public class ParquetInputSplit extends FileSplit implements Writable {
    * Builds a {@code ParquetInputSplit} from a mapred
    * {@link org.apache.hadoop.mapred.FileSplit}.
    *
-   * @param split a mapreduce FileSplit
+   * @param split a mapred FileSplit
    * @return a ParquetInputSplit
-   * @throws IOException
+   * @throws IOException if there is an error while creating the Parquet split
    */
   static ParquetInputSplit from(org.apache.hadoop.mapred.FileSplit split) throws IOException {
     return new ParquetInputSplit(split.getPath(),
@@ -197,7 +196,7 @@ public class ParquetInputSplit extends FileSplit implements Writable {
 
   /**
    * @return app specific metadata from the file
-   * @deprecated the file footer is no longer read before creating input splits
+   * @deprecated will be removed in 2.0.0. the file footer is no longer read before creating input splits
    */
   @Deprecated
   public Map<String, String> getExtraMetadata() {
@@ -207,6 +206,7 @@ public class ParquetInputSplit extends FileSplit implements Writable {
 
   /**
    * @return app specific metadata provided by the read support in the init phase
+   * @deprecated will be removed in 2.0.0.
    */
   @Deprecated
   Map<String, String> getReadSupportMetadata() {
@@ -216,6 +216,7 @@ public class ParquetInputSplit extends FileSplit implements Writable {
 
   /**
    * @return the offsets of the row group selected if this has been determined on the client side
+   * @deprecated will be removed in 2.0.0.
    */
   public long[] getRowGroupOffsets() {
     return rowGroupOffsets;

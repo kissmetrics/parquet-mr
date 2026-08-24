@@ -19,7 +19,7 @@
 package org.apache.parquet.thrift;
 
 import java.nio.ByteBuffer;
-import java.util.LinkedList;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.thrift.TException;
@@ -47,13 +47,10 @@ import org.apache.parquet.thrift.struct.ThriftTypeID;
  * Class to read from one protocol in a buffer and then write to another one
  * When there is an exception during reading, it's a skippable exception.
  * When schema is not compatible, the {@link SkippableException} will be thrown.
- * <p/>
+ * <p>
  * When there are fields in the data that are not defined in the schema, the fields will be ignored and the handler will
  * be notified through {@link FieldIgnoredHandler#handleFieldIgnored(org.apache.thrift.protocol.TField)}
  * and {@link FieldIgnoredHandler#handleRecordHasFieldIgnored()}
- *
- * @author Julien Le Dem
- *
  */
 public class BufferedProtocolReadToWrite implements ProtocolPipe {
 
@@ -143,7 +140,7 @@ public class BufferedProtocolReadToWrite implements ProtocolPipe {
    */
   @Override
   public void readOne(TProtocol in, TProtocol out) throws TException {
-    List<Action> buffer = new LinkedList<Action>();
+    List<Action> buffer = new ArrayList<Action>(1);
     try{
         boolean hasFieldsIgnored = readOneStruct(in, buffer, thriftType);
         if (hasFieldsIgnored) {
@@ -730,6 +727,11 @@ public class BufferedProtocolReadToWrite implements ProtocolPipe {
     @Override
     public ByteBuffer readBinary() throws TException {
       return null;
+    }
+
+    @Override
+    public int getMinSerializedSize(byte type) throws TException {
+      return 0;
     }
   }
 

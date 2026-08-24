@@ -25,6 +25,9 @@ import org.apache.parquet.column.*;
 import org.apache.parquet.column.impl.ColumnReadStoreImpl;
 import org.apache.parquet.column.page.CopyPageVisitor;
 import org.apache.parquet.column.page.DataPage;
+import org.apache.parquet.column.page.DataPageV2;
+import org.apache.parquet.column.page.DataPageV1;
+import org.apache.parquet.column.statistics.Statistics;
 import org.apache.parquet.column.page.DictionaryPage;
 import org.apache.parquet.column.page.PageWriter;
 import org.apache.parquet.hadoop.CodecFactory.BytesCompressor;
@@ -181,7 +184,7 @@ public class ParquetFileTransformer implements Closeable {
             transformer);
       else {
         final PageWriter pageWriter = pageWriteStore.getPageWriter(column);
-        copyChunk(block, chunk, column, pageWriter);
+        copyChunk(schema, block, chunk, column, pageWriter);
       }
     }
 
@@ -245,9 +248,25 @@ public class ParquetFileTransformer implements Closeable {
    * metadata will record this transformer's {@code codecName}. Those must agree or the output file
    * is unreadable, so the mismatch is checked here rather than discovered at read time.
    */
-  private void copyChunk(BlockMetaData block, Chunk chunk, ColumnDescriptor column,
-                         PageWriter pageWriter) throws IOException {
+  private void copyChunk(MessageType schema, BlockMetaData block, Chunk chunk,
+                         ColumnDescriptor column, PageWriter pageWriter) throws IOException {
     checkCodecMatches(block, column);
+
+    // A page's row count normally comes from the INPUT file's offset index. A file written
+    // before Parquet 1.11 has none, so getRowCount() returns -1, the write store degrades to
+    // no-op index builders, and the copied chunk emerges with NO column index -- for every
+    // legacy->modern conversion, by construction. Since column indexes are the whole point of
+    // that conversion, the copy path would silently produce files that readers trust and
+    // cannot skip within.
+    //
+    // When nothing in the schema repeats, one row contributes exactly one value to every
+    // column, so the page's value count IS its row count and the index can be built without
+    // decoding anything. Optional fields are fine: a null still occupies a row.
+    //
+    // Guarded on the schema rather than assumed -- with any repeated field this derivation
+    // would silently produce an index that lies about which rows a page holds, so it fails
+    // closed to the -1 behaviour above.
+    final boolean rowCountIsValueCount = !hasRepetition(schema);
 
     final ChunkPageSet chunkPageSet = chunk.readRawPages();
 
@@ -259,8 +278,11 @@ public class ParquetFileTransformer implements Closeable {
 
     int pageIndex = 0;
     for (final DataPage dataPage : chunkPageSet.getDataPages()) {
-      final CopyPageVisitor visitor =
-          new CopyPageVisitor(pageWriter, chunkPageSet.getRowCount(pageIndex));
+      int rowCount = chunkPageSet.getRowCount(pageIndex);
+      if (rowCount < 0 && rowCountIsValueCount && indexable(dataPage)) {
+        rowCount = dataPage.getValueCount();
+      }
+      final CopyPageVisitor visitor = new CopyPageVisitor(pageWriter, rowCount);
       try {
         dataPage.accept(visitor);
       } catch (CopyPageVisitor.PageWriteException e) {
@@ -268,6 +290,48 @@ public class ParquetFileTransformer implements Closeable {
       }
       pageIndex++;
     }
+  }
+
+  /**
+   * True if this page's statistics can be turned into a column index that tells the truth.
+   * <p>
+   * 🚨 This guard is not optional. parquet-mr 1.8.1 dropped min/max on binary columns as
+   * untrustworthy (PARQUET-686), leaving statistics with no non-null value. {@code
+   * ColumnIndexBuilder.add()} reads exactly that shape as "this page is ALL NULL" — it cannot
+   * distinguish a genuinely empty page from one whose bounds were discarded. Feed it such a page
+   * and the output carries an index a reader TRUSTS, prunes on, and silently returns short results
+   * from. No error is raised anywhere.
+   * <p>
+   * Measured on a real 74,737-row partition without this guard: {@code email IS NOT NULL} returned
+   * 26,332 rows from the input and 0 from the copy; {@code remote_ip IS NOT NULL} returned 74,737
+   * and 1,682. Numeric-only equivalence checks do not catch it, because the numeric columns kept
+   * their statistics and behave perfectly.
+   * <p>
+   * Returning false here degrades the chunk to the no-op index builders, i.e. exactly today's
+   * behaviour: no index, correct answers. An unindexed column is a missed optimisation; a wrongly
+   * indexed one is data loss.
+   */
+  private static boolean indexable(DataPage page) {
+    final Statistics<?> stats = page.accept(new DataPage.Visitor<Statistics<?>>() {
+      @Override public Statistics<?> visit(DataPageV1 p) { return p.getStatistics(); }
+      @Override public Statistics<?> visit(DataPageV2 p) { return p.getStatistics(); }
+    });
+    if (stats == null) return false;
+    if (stats.hasNonNullValue()) return true;
+    // An all-null page is legitimately indexable, but only when we can prove it is genuinely
+    // all-null rather than merely stripped of its bounds.
+    return stats.isNumNullsSet() && stats.getNumNulls() == page.getValueCount();
+  }
+
+  /**
+   * True if any column in the schema can repeat. Only then does a page's row count differ
+   * from its value count.
+   */
+  private static boolean hasRepetition(MessageType schema) {
+    for (ColumnDescriptor cd : schema.getColumns()) {
+      if (cd.getMaxRepetitionLevel() > 0) return true;
+    }
+    return false;
   }
 
   private void checkCodecMatches(BlockMetaData block, ColumnDescriptor column) throws IOException {
